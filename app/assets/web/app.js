@@ -40,6 +40,13 @@ async function apiPost(url, obj) {
   return r.json().catch(() => ({}));
 }
 
+function frameSrc(si) {
+  if (!si) return '';
+  if (si.frame) return avatarUrl(si.frame);
+  if (si.uin) return avatarUrl(`avatars/frame_${si.uin}.png`);
+  return '';
+}
+
 function avatarHtml(path, name, size = 'sm', extra = '') {
   const url = path ? avatarUrl(path) : '';
   return `<span class="avatar-wrap ${size}" ${extra}><span class="avatar-init">${esc(initial(name))}</span>${url ? `<img class="avatar" src="${escAttr(url)}" alt="" onerror="this.remove()">` : ''}</span>`;
@@ -222,7 +229,7 @@ function messageHtml(msg) {
   const body = hasText ? segsHtml(segs, msg) : `<div class="placeholder-card">${msg.recalled ? '消息已撤回/已删除' : '空白消息'}</div>`;
   const fwdBtn = '';
   return `<div class="msg ${isMe ? 'me' : ''}" data-mid="${escAttr(msg.id)}">
-    <div class="msg-avatar-wrap">${avatarHtml(si.avatar, si.name, 'md')}${si.frame ? `<img class="avatar-frame" src="${escAttr(mediaUrl(si.frame))}" alt="">` : ''}</div>
+    <div class="msg-avatar-wrap">${avatarHtml(si.avatar, si.name, 'md')}${frameSrc(si) ? `<img class="avatar-frame" src="${escAttr(frameSrc(si))}" alt="" onerror="this.remove()">` : ''}</div>
     <div class="msg-main">
       ${isMe ? '' : `<div class="msg-name">${esc(si.name)} ${roleTag(si.role)}</div>`}
       <div class="bubble">${body}</div>
@@ -290,8 +297,9 @@ function openForward(seg, msg) {
       const d = fmtDate(it.ts);
       if (d !== lastDate && it.ts) { lastDate = d; html += `<div class="date-sep"><span>${esc(d)}</span></div>`; }
       const body = segsHtml(it.segments || [], { ts: it.ts }) || `<div class="placeholder-card">空白消息</div>`;
+      const fsrc = frameSrc({ uin: it.sender && it.sender.uin, frame: (m && m.frame) || (it.sender && it.sender.frame) });
       html += `<div class="fwd-item">
-        ${avatarHtml(avatar, name, 'sm')}
+        ${avatarHtml(avatar, name, 'sm')}${fsrc ? `<img class="avatar-frame" src="${escAttr(fsrc)}" alt="" onerror="this.remove()">` : ''}
         <div class="msg-main"><div class="msg-name">${esc(name)} <span class="msg-tag">${esc(fmtTime(it.ts))}</span></div>
         <div class="bubble">${body}</div></div></div>`;
     }
