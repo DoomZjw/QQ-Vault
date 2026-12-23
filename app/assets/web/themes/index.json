@@ -1,0 +1,5 @@
+{"themes":[
+  {"id":"qq","name":"QQ 风格","file":"qq.css"},
+  {"id":"native","name":"类原生（Material）","file":"native.css"},
+  {"id":"telegram","name":"Telegram 风格","file":"telegram.css"}
+]}

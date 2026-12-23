@@ -1,0 +1,14 @@
+data/raw/
+data/preview/media/
+data/preview/avatars/
+data/preview/**/media/
+app/build/
+app/assets/web/.dev/
+*.apk
+.DS_Store
+node_modules/
+tools/__pycache__/
+qqvault.keystore
+
+data/
+scripts/__pycache__/

@@ -1,0 +1,12 @@
+/* QQ 风格：浅灰蓝底、白气泡、蓝色强调 */
+:root{
+  --bg:#f0f1f4; --panel:#ffffff; --text:#1a1a1a; --muted:#9a9aa0;
+  --accent:#0099ff; --accent-soft:rgba(0,153,255,.10);
+  --bubble-them:#ffffff; --bubble-text:#1a1a1a; --bubble-me:#95ec69; --bubble-me-text:#111111;
+  --top-bg:rgba(255,255,255,.92); --line:rgba(0,0,0,.07);
+  --radius:9px; --bubble-radius:9px;
+}
+.bubble{box-shadow:0 1px 1.5px rgba(0,0,0,.06)}
+.msg-name{font-size:11px}
+.msg-tag{font-size:10px}
+.date-sep span{background:rgba(0,0,0,.055)}

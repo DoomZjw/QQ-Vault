@@ -1,0 +1,72 @@
+# 群藏 (QQVault)
+
+把 QQ 群聊（文字、图片、合并转发里的图、发送者头像）**只读**镜像进一个独立 Android App 的私有目录。系统相册看不到这些图片，也不删改 QQ 自己的缓存。
+
+> 个人备份工具，不是 QQ 官方客户端。数据只存在本机；解码逻辑参考了公开的 QQ NT 数据库研究（见文末）。
+
+## 已实现（v1 目标）
+
+- root 只读采集 QQ NT 数据库 + 媒体；**不修改/删除 QQ 缓存**
+- SQLCipher 4 数据库解密（含 WAL 重放），纯 Java 实现，无原生依赖
+- 解析群聊文字、图片、视频/文件占位、系统消息、**合并转发（含嵌套转发的提示与图片）**
+- 发送者头像（QQ 号在线拉取缓存）、群主/管理员标识；头像框字段 `frame` 已预留
+- 聊天视图 + 图墙/收藏视图切换；点击看大图、收藏
+- 三套主题（QQ / 类原生 / Telegram），CSS 变量即可扩展新主题
+- 手动同步 + 定时后台同步（JobScheduler，可开关）
+- 「同步撤回」可开关：开启后源库消失的消息标记为已撤回，关闭则旧记录保留
+- 多账号（不同 QQ 号各自一个 profile 目录），可切换
+- 群归档导出/导入 `.zip`（消息 JSON + 媒体文件，顺序与时间戳不变）
+- 数据全部在 `/data/user/0/com.qqvault.app/files/vault/`，相册不可见
+
+## 预留 hook
+
+- 视频：解析 `contentType=5`，同步时若存在 `shortvideo/<md5>/<md5>.mp4` 与封面则一并归档；否则显示占位
+- 语音 `contentType=4`、表情包 `contentType=11`、红包/通话：占位卡片，数据字段已解析
+- 头像框：成员/消息模型有 `frame` 字段，UI 会渲染 `avatar-frame` 覆盖层；QQ 侧挂件数据源尚未接入
+
+## 已知限制
+
+- QQ 已经过期且缓存被清理的图片无法恢复（只能镜像本机仍存在的 `chatraw`/`chatimg`/`chatthumb`）
+- 旧版合并转发（contentType=16）与嵌套转发通常只有摘要，没有明细
+- 合并转发里来自其他会话的图片，若 QQ 没缓存则显示「已过期 / 未缓存」
+- QQ 版本升级可能改变数据库结构/密钥规则；v1 在 QQ 9.3.5 / Android 16 上验证
+- 首次运行调用 `su` 时需要在 SukiSU / KernelSU 里给「群藏」授权 root
+
+## 使用
+
+1. 安装 `群藏.apk`，打开。
+2. 右上角 ⚙ → 同步 → 点「同步」。首次会弹 root 授权，请允许（可记住）。
+3. 等同步完成后即可浏览群聊；顶部「图墙 / 聊天」切换视图，顶部账号与群头像可切换。
+4. 设置里可开自动同步、调整间隔、切换主题、导出/导入归档。
+
+## 目录
+
+- `app/` Android 工程（不依赖 Gradle）
+  - `java/com/qqvault/app/`：`MainActivity`、`LocalServer`、`SyncEngine`、`SqlCipherDecrypt`、`ProtoReader`、`QqParser`、`ArchiveZip`、`SyncScheduler`、`AutoSyncJobService`
+  - `assets/web/`：界面（HTML/CSS/JS）与主题
+  - `res/`：清单资源
+  - `build.sh`：手动 APK 构建脚本（JDK + Android SDK build-tools/platform）
+- `tools/extract_preview.py`：Python 参考解析器（开发/验证用，不进 APK）
+- `scripts/dev_server.py`：本地预览服务
+- `docs/DATA-MODEL.md`：数据格式；`docs/ARCHITECTURE.md`：架构与扩展点
+
+## 构建
+
+需要 JDK 17、Android SDK `build-tools;36.0.0`、`platforms;android-36`：
+
+```bash
+ANDROID_SDK=/opt/android-sdk bash app/build.sh
+```
+
+APK 输出 `app/build/qqvault.apk`。（签名用的 `qqvault.keystore` 不入库；换机器更新安装需用它签名。）
+
+## 主题扩展
+
+在 `app/assets/web/themes/` 增加一个 `.css`（覆盖 `:root` 里的 `--bg/--panel/--accent/--bubble-*` 等变量和少量类），再在 `themes/index.json` 里加 `{"id":"mytheme","name":"我的主题","file":"mytheme.css"}` 即可。
+
+## 致谢与参考
+
+- [QQBackup/QQDecrypt](https://github.com/QQBackup/QQDecrypt) — 数据库格式与缓存路径规则
+- [QQBackup/nt_msg_db_util](https://github.com/QQBackup/nt_msg_db_util) — 解密参数与消息字段研究
+- [QQBackup/QQ-History-Backup](https://github.com/QQBackup/QQ-History-Backup) — 导出工具参考
+- [minortex/QQHistoryExport](https://github.com/minortex/QQHistoryExport) — 安卓版参考实现

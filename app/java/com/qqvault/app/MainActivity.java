@@ -1,0 +1,130 @@
+package com.qqvault.app;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.Toast;
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class MainActivity extends Activity {
+    private WebView web;
+    private LocalServer server;
+    private String pendingExportUin, pendingExportGid, pendingExportName;
+    private boolean pendingImport = false;
+    private static final int REQ_EXPORT = 7101, REQ_IMPORT = 7102;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        ensureVault();
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.WHITE);
+        web = new WebView(this);
+        root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        WebView.setWebContentsDebuggingEnabled(true);
+        WebSettings ws = web.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setDatabaseEnabled(true);
+        ws.setAllowFileAccess(false);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        web.setWebViewClient(new WebViewClient());
+        web.addJavascriptInterface(new Bridge(), "QQVaultBridge");
+        try {
+            server = new LocalServer(this);
+            web.loadUrl(server.url());
+            JSONObject st = SyncEngine.readJson(SyncEngine.settingsFile(this));
+            if (st != null) SyncScheduler.apply(this, st);
+        } catch (Exception e) { Toast.makeText(this, "本地服务启动失败: " + e.getMessage(), Toast.LENGTH_LONG).show(); }
+    }
+
+    private void ensureVault() {
+        try {
+            File v = SyncEngine.vault(this); v.mkdirs();
+            File pf = SyncEngine.profilesFile(this);
+            if (!pf.exists()) { JSONObject o = new JSONObject(); o.put("schema", 1); o.put("active", ""); o.put("profiles", new JSONArray()); SyncEngine.writeText(pf, o.toString()); }
+            File sf = SyncEngine.settingsFile(this);
+            if (!sf.exists()) { JSONObject o = new JSONObject(); o.put("theme", "qq"); o.put("view", "chat"); o.put("autoSync", false); o.put("autoSyncIntervalMin", 30); o.put("syncRetractions", false); SyncEngine.writeText(sf, o.toString()); }
+        } catch (Exception ignored) {}
+    }
+
+    private final class Bridge {
+        @JavascriptInterface public void exportGroup(String uin, String gid) {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/zip");
+                    String name = "qqvault-" + gid + "-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(new java.util.Date()) + ".zip";
+                    i.putExtra(Intent.EXTRA_TITLE, name);
+                    pendingExportUin = uin; pendingExportGid = gid; pendingExportName = name;
+                    startActivityForResult(i, REQ_EXPORT);
+                } catch (Exception e) { toast("无法打开保存对话框"); }
+            });
+        }
+        @JavascriptInterface public void importArchive() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("*/*");
+                    pendingImport = true;
+                    startActivityForResult(i, REQ_IMPORT);
+                } catch (Exception e) { toast("无法打开文件选择器"); }
+            });
+        }
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (req == REQ_EXPORT) {
+            final String uin = pendingExportUin, gid = pendingExportGid;
+            new Thread(() -> {
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    if (os == null) throw new RuntimeException("无法写入");
+                    ArchiveZip.export(MainActivity.this, uin, gid, os);
+                    runOnUiThread(() -> toast("导出完成"));
+                } catch (Exception e) { runOnUiThread(() -> toast("导出失败: " + e.getMessage())); }
+            }, "qqv-export").start();
+        } else if (req == REQ_IMPORT) {
+            new Thread(() -> {
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    if (is == null) throw new RuntimeException("无法读取");
+                    ArchiveZip.importFrom(MainActivity.this, is);
+                    runOnUiThread(() -> {
+                        toast("导入完成");
+                        web.evaluateJavascript("window.qqvaultReload && window.qqvaultReload()", null);
+                    });
+                } catch (Exception e) { runOnUiThread(() -> toast("导入失败: " + e.getMessage())); }
+            }, "qqv-import").start();
+        }
+    }
+
+    @Override public void onBackPressed() {
+        if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed();
+    }
+
+    @Override protected void onDestroy() {
+        if (server != null) server.stop();
+        super.onDestroy();
+    }
+}

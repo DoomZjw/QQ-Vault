@@ -1,0 +1,17 @@
+/* 类原生（Material You）风格：暖白底、大圆角、紫色强调、无阴影卡片感 */
+:root{
+  --bg:#f7f4fb; --panel:#ffffff; --text:#1d1b20; --muted:#7c7480;
+  --accent:#6750a4; --accent-soft:rgba(103,80,164,.12);
+  --bubble-them:#ffffff; --bubble-text:#1d1b20; --bubble-me:#e8def8; --bubble-me-text:#1d1b20;
+  --top-bg:#f7f4fb; --line:rgba(0,0,0,.08);
+  --radius:16px; --bubble-radius:16px;
+  --font:Roboto,"Noto Sans CJK SC",system-ui,sans-serif;
+}
+.bubble{box-shadow:none;border:1px solid rgba(0,0,0,.05)}
+.icon-btn{border-radius:999px}
+.icon-btn:active{background:var(--accent-soft)}
+.date-sep span{background:transparent;color:var(--muted);font-size:11px}
+.msg-name{font-size:11px;color:var(--muted)}
+.fwd-card{border-left:0;border:1px solid rgba(0,0,0,.07);border-radius:12px;background:rgba(103,80,164,.05)}
+.msg.me .fwd-card{background:rgba(255,255,255,.55)}
+.seg-img,.seg-img-wrap{border-radius:12px}
