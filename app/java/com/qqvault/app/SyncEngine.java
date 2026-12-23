@@ -27,9 +27,9 @@ import org.json.JSONObject;
 
 /** Root-based read-only QQ snapshot -> private vault (JSON + media). */
 final class SyncEngine {
-    static final String QQ_DB = "/data/user/0/com.tencent.mobileqq/databases/nt_db";
-    static final String QQ_UID = "/data/user/0/com.tencent.mobileqq/files/uid";
-    static final String QQ_MEDIA = "/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ";
+    static String QQ_DB = "/data/user/0/com.tencent.mobileqq/databases/nt_db";
+    static String QQ_UID = "/data/user/0/com.tencent.mobileqq/files/uid";
+    static String QQ_MEDIA = "/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ";
 
     static final AtomicBoolean RUNNING = new AtomicBoolean(false);
     static volatile String phase = "";

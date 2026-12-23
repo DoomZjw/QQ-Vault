@@ -14,8 +14,8 @@ import org.json.JSONObject;
 
 /** Parses decrypted QQ NT databases into the normalized JSON model (see docs/DATA-MODEL.md). */
 final class QqParser {
-    static final String QQ_ROOT = "/data/user/0/com.tencent.mobileqq";
-    static final String MEDIA_ROOT = "/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ";
+    static String QQ_ROOT = "/data/user/0/com.tencent.mobileqq";
+    static String MEDIA_ROOT = "/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ";
 
     static final class MediaRef {
         final String md5; String ext = "jpg", name = "", quality = "";
