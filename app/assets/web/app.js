@@ -50,6 +50,7 @@ window.addEventListener('popstate', () => {
   if (state.pushedDepth > 0) state.pushedDepth--;
   const top = state.overlayStack.pop();
   if (top === 'lightbox') { hideLightboxDirect(); return; }
+  if (top === 'menu') { hideMenuDirect(); return; }
   if (top === 'sheet') { hideSheetDirect(); return; }
   if (!$('#lightbox').classList.contains('hidden')) { hideLightboxDirect(); return; }
   if (!$('#sheet').classList.contains('hidden')) hideSheetDirect();
@@ -66,10 +67,11 @@ function hideLightboxDirect() {
   if (typeof lbState !== 'undefined') { lbState.scale = 1; lbState.tx = 0; lbState.ty = 0; lbState.mode = null; lbState.animating = false; }
 }
 function hideSheetDirect() { $('#sheet').classList.add('hidden'); }
+function hideMenuDirect() { const m = $('#menu'); if (m) m.classList.add('hidden'); const b = $('#menu-body'); if (b) b.innerHTML = ''; }
 function overlayClose(kind) {
   const top = state.overlayStack[state.overlayStack.length - 1];
   if (top && state.pushedDepth > 0) { try { history.back(); return; } catch (e) {} }
-  if (kind === 'lightbox') hideLightboxDirect(); else hideSheetDirect();
+  if (kind === 'lightbox') hideLightboxDirect(); else if (kind === 'menu') hideMenuDirect(); else hideSheetDirect();
 }
 
 /* ---------------- jump to bottom ---------------- */
@@ -116,28 +118,28 @@ function openMediaMenu(info) {
     <button class="menu-btn" id="m-del">删除</button>
     <button class="menu-btn danger" id="m-purge">永久删除</button>
     <div class="hint">删除：从本机归档移除，之后同步可能恢复。永久删除：以后同步不再同步这张图（不影响 QQ 缓存）。</div></div>`;
-  openSheet('图片操作', html);
+  openMenuSheet('图片操作', html);
   const loc = $('#m-locate');
-  if (loc) loc.addEventListener('click', () => { closeSheet(); setTimeout(() => locateMessage(info.msgId), 130); });
-  $('#m-save').addEventListener('click', () => { saveImageFile(info.file, info.md5); closeSheet(); });
+  if (loc) loc.addEventListener('click', () => { closeMenu(); setTimeout(() => locateMessage(info.msgId), 130); });
+  $('#m-save').addEventListener('click', () => { saveImageFile(info.file, info.md5); closeMenu(); });
   $('#m-del').addEventListener('click', () => {
     if (!mediaActionAvailable()) { toast('App 内可用'); return; }
     window.QQVaultBridge.mediaAction(uin, gid, info.md5, info.file || '', 'delete');
     toast('已从本机归档删除');
-    closeSheet();
+    closeMenu();
   });
   $('#m-purge').addEventListener('click', () => {
     const warn = `<div class="set-group"><div class="hint" style="color:#ff3b30;font-size:13px;line-height:1.7">永久删除这张图？<br>本机归档会移除它，并且之后每次同步都不会再同步这张图。QQ 自己的缓存不受影响。</div>
       <button class="menu-btn danger" id="m-purge-yes">永久删除</button>
       <button class="menu-btn" id="m-purge-no">取消</button></div>`;
-    $('#sheet-title').textContent = '永久删除';
-    $('#sheet-body').innerHTML = warn;
-    $('#m-purge-no').addEventListener('click', closeSheet);
+    $('#menu-title').textContent = '永久删除';
+    $('#menu-body').innerHTML = warn;
+    $('#m-purge-no').addEventListener('click', closeMenu);
     $('#m-purge-yes').addEventListener('click', () => {
       if (!mediaActionAvailable()) { toast('App 内可用'); return; }
       window.QQVaultBridge.mediaAction(uin, gid, info.md5, info.file || '', 'purge');
       toast('已永久删除，之后不再同步这张图');
-      closeSheet();
+      closeMenu();
     });
   });
 }
@@ -245,6 +247,8 @@ function bindGlobal() {
   $('#group-btn').addEventListener('click', openGroupSheet);
   $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
   $('.sheet-close').addEventListener('click', closeSheet);
+  $('#menu').addEventListener('click', (e) => { if (e.target.id === 'menu') closeMenu(); });
+  $('.menu-close').addEventListener('click', closeMenu);
   $('#lb-close').addEventListener('click', closeLightbox);
   $('#lb-prev').addEventListener('click', () => stepLightbox(-1));
   $('#lb-next').addEventListener('click', () => stepLightbox(1));
@@ -506,9 +510,11 @@ function openForward(seg, msg) {
       });
       html += `</div>`;
     } else if ((seg.preview || []).some((t) => String(t).includes('[图片]'))) {
-      html += `<div class="hint" style="white-space:normal;margin-top:8px">未能从 QQ 缓存中按时间推断出这条嵌套转发的图片（可能已被清理）。</div>`;
+      html += state.settings.inferNestedImages
+        ? `<div class="hint" style="white-space:normal;margin-top:8px">已开启“补嵌套聊天记录图”，但严格按嵌套转发/外层转发时间没有匹配到 QQ 缓存图片（本地没有嵌套内消息时间，可能补不到）。</div>`
+        : `<div class="hint" style="white-space:normal;margin-top:8px">未开启“补嵌套聊天记录图”，可在设置里开启（按时间严格匹配缓存图，可能错读）。</div>`;
     }
-    html += `<div class="hint" style="white-space:normal;margin-top:8px">QQ 本地数据库里这条转发只有摘要，没有子消息明细（需要联网才能拉取）；上面是由缓存时间推断的图片，可能不准。</div></div>`;
+    html += `<div class="hint" style="white-space:normal;margin-top:8px">QQ 本地数据库里这条转发只有摘要，没有子消息明细（需要联网才能拉取）。${inferred.length ? '上面的图片是按缓存时间推断的，可能不准。' : ''}</div></div>`;
   } else {
     let lastDate = '';
     for (const it of items) {
@@ -872,6 +878,14 @@ function openSheet(title, html, cls) {
   if (wasHidden) overlayPush('sheet');
 }
 function closeSheet() { overlayClose('sheet'); }
+function openMenuSheet(title, html) {
+  $('#menu-title').textContent = title;
+  $('#menu-body').innerHTML = html;
+  const wasHidden = $('#menu').classList.contains('hidden');
+  $('#menu').classList.remove('hidden');
+  if (wasHidden) overlayPush('menu');
+}
+function closeMenu() { overlayClose('menu'); }
 
 let FWD_LIST = [];
 function openProfileSheet() {
@@ -921,6 +935,7 @@ function openSettings() {
     </select></div>
     <div class="set-row"><div><div>同步撤回</div><div class="desc">源库里消失的消息在本机标记为“已撤回”；关闭则保留</div></div><div class="switch ${s.syncRetractions ? 'on' : ''}" data-toggle="syncRetractions"></div></div>
     <div class="set-row"><div><div>实验性：跨账号同群补齐</div><div class="desc">同群号不同账号之间自动合并缺失消息，并从其他账号归档补齐图片</div></div><div class="switch ${s.experimentalCrossSync !== false ? 'on' : ''}" data-toggle="experimentalCrossSync"></div></div>
+    <div class="set-row"><div><div>补嵌套聊天记录图</div><div class="desc">实验性：严格按嵌套转发/外层转发时间匹配 QQ 缓存图的修改时间，可能错读、可能补不到；默认关，已有推断图需用下方按钮清理</div></div><div class="switch ${s.inferNestedImages === true ? 'on' : ''}" data-toggle="inferNestedImages"></div></div>
 
     <div class="log hidden" id="sync-log"></div>
   </div>
@@ -932,6 +947,7 @@ function openSettings() {
     <div class="set-row"><div><div>导出当前群</div><div class="desc">图片 + 聊天记录打包为 .zip，顺序和时间不变</div></div><button class="btn secondary" id="export-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
     <div class="set-row"><div><div>导入归档包</div><div class="desc">可导入其他账号或备份的 .zip；同群号会自动跨账号补齐</div></div><button class="btn secondary" id="import-btn">导入</button></div>
     <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">把归档图片写回 QQ 缓存目录（只补缺失、不删，保留原时间）；QQ 可能不认</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
+    <div class="set-row"><div><div>删除全部嵌套推断图片</div><div class="desc">清理所有账号里由时间推断补入的嵌套转发图片（不影响正常图片与聊天文字）</div></div><button class="btn secondary" id="clean-infer-btn">清除</button></div>
     <div class="hint">账号 ${esc(state.active || '')} · 群 ${esc(state.gid || '')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 图片 ${state.images.length} 张<br>图片与记录只保存在 App 私有目录，相册里不会出现。</div>
   </div>
   <div class="set-group"><h4>关于/扩展</h4>
@@ -953,6 +969,23 @@ function openSettings() {
   $('#import-btn', body).addEventListener('click', () => {
     if (window.QQVaultBridge && window.QQVaultBridge.importArchive) window.QQVaultBridge.importArchive();
     else toast('导入功能在 App 内可用（网页预览不支持）');
+  });
+  $('#clean-infer-btn', body).addEventListener('click', () => {
+    const warn = `<div class="set-group"><div class="hint" style="white-space:normal;line-height:1.7">删除所有账号里由缓存时间推断补入的嵌套转发图片？<br>会移除推断图片和对应文件，正常聊天图片不受影响。之后可在同步时重新按严格时间补图。</div>
+      <button class="menu-btn danger" id="clean-infer-yes">确认删除</button>
+      <button class="menu-btn" id="clean-infer-no">取消</button></div>`;
+    $('#sheet-title').textContent = '删除嵌套推断图片';
+    $('#sheet-body').innerHTML = warn;
+    $('#clean-infer-no').addEventListener('click', openSettings);
+    $('#clean-infer-yes').addEventListener('click', async () => {
+      const b = $('#clean-infer-yes'); if (b) { b.disabled = true; b.textContent = '清理中…'; }
+      try {
+        const r = await apiPost('/api/cleanup-inferred', {});
+        toast(r && r.ok ? `已清除 ${r.removed || 0} 张嵌套推断图片` : ('清除失败: ' + ((r && r.error) || '未知错误')), 3000);
+        if (r && r.ok) { if (window.qqvaultReload) await window.qqvaultReload(); else openSettings(); }
+        else openSettings();
+      } catch (e) { toast('清除失败: ' + (e.message || e)); openSettings(); }
+    });
   });
   $('#reverse-btn', body).addEventListener('click', async () => {
     const b = $('#reverse-btn', body);
@@ -1025,6 +1058,38 @@ function render() {
 }
 
 window.addEventListener('DOMContentLoaded', boot);
+
+/* Called from Android bridge after a delete/purge: update in place without reloading the page */
+window.qqvaultMediaChanged = async function (action, md5) {
+  try {
+    if (state.active && state.gid) {
+      const g = await apiGet(`/vault/profiles/${encodeURIComponent(state.active)}/groups/${encodeURIComponent(state.gid)}.json`);
+      state.group = g;
+      state.images = collectImages();
+    }
+  } catch (e) {}
+  const label = action === 'purge' ? '已永久删除（不再同步）' : '已删除（下次同步可能恢复）';
+  $$('.seg-img-wrap').forEach((el) => {
+    if ((el.dataset.img || '') === md5) {
+      const d = document.createElement('div'); d.className = 'img-missing'; d.textContent = label;
+      el.replaceWith(d);
+    }
+  });
+  $$('.nested-inf-cell').forEach((cell) => {
+    if ((cell.dataset.md5 || '') === md5) {
+      const d = document.createElement('div'); d.className = 'gal-cell';
+      d.style.cssText = 'display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted)';
+      d.textContent = '已删除';
+      cell.replaceWith(d);
+    }
+  });
+  if ($('#sheet').classList.contains('hidden') && $('#lightbox').classList.contains('hidden') && state.view === 'gallery') {
+    const top = $('#view').scrollTop;
+    renderGallery();
+    $('#view').scrollTop = top;
+    requestAnimationFrame(updateJumpBtn);
+  }
+};
 
 /* Called from Android bridge after import */
 window.qqvaultReload = async function () {

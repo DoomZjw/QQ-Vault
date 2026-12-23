@@ -94,6 +94,17 @@ final class SyncEngine {
         if (alt != null) sb.append(" ").append(shEscape(alt));
     }
 
+    /** Append quality|path specs (plus /sdcard <-> /data/media/0 variants) for ordered source selection. */
+    static void appendSourceVariants(StringBuilder sb, String quality, String path) {
+        sb.append(" ").append(shEscape(quality)).append(" ").append(shEscape(path));
+        String alt = null;
+        String pre = "/data/media/0/Android/data/";
+        String sd = "/sdcard/Android/data/";
+        if (path.startsWith(pre)) alt = sd + path.substring(pre.length());
+        else if (path.startsWith(sd)) alt = pre + path.substring(sd.length());
+        if (alt != null) sb.append(" ").append(shEscape(quality)).append(" ").append(shEscape(alt));
+    }
+
     /** Run a shell script as root; tries common su locations if the first is missing. */
     static String runRoot(String scriptPath, File workDir) {
         String cmd = "sh " + shEscape(scriptPath);
@@ -177,7 +188,7 @@ final class SyncEngine {
             settings.put("autoSync", false); settings.put("autoSyncIntervalMin", 30);
             settings.put("syncRetractions", false);
             settings.put("experimentalCrossSync", true);
-            settings.put("experimentalReverseCache", false);
+            settings.put("inferNestedImages", false);
             writeText(settingsFile(ctx), settings.toString());
         }
         return settings;
@@ -296,29 +307,31 @@ final class SyncEngine {
         sb.append("V=").append(shEscape(profDir.getAbsolutePath())).append("\n");
         sb.append("DONE=").append(shEscape(doneFile.getAbsolutePath())).append("\n");
         sb.append(": > \"$DONE\"\n");
-        sb.append("copy_one() {\n  dest=\"$V/media/$1\"; md5=\"$2\"; q=\"$3\"; shift 3\n");
-        sb.append("  if [ -s \"$dest\" ]; then echo \"$md5\t$q\texists\" >> \"$DONE\"; return; fi\n");
-        sb.append("  for p in \"$@\"; do\n    if [ -f \"$p\" ]; then\n      cp -f \"$p\" \"$dest.tmp\" && mv -f \"$dest.tmp\" \"$dest\"\n");
-        sb.append("      chown ").append(appUid).append(":").append(appUid).append(" \"$dest\" 2>/dev/null; chmod 644 \"$dest\"\n");
-        sb.append("      echo \"$md5\t$q\t$p\" >> \"$DONE\"; return; fi\n  done\n}\n");
+        sb.append("copy_one() {\n  dest=\"$V/media/$1\"; md5=\"$2\"; shift 2\n  oldq=\"\"; oldrank=0\n");
+        sb.append("  if [ -s \"$dest\" ]; then if [ -f \"$dest.q\" ]; then oldq=$(cat \"$dest.q\" 2>/dev/null); case \"$oldq\" in raw|video) oldrank=3;; img) oldrank=2;; thumb) oldrank=1;; *) oldrank=0;; esac; fi; fi\n");
+        sb.append("  if [ \"$oldrank\" -ge 3 ]; then echo \"$md5\t$oldq\texists\" >> \"$DONE\"; return; fi\n");
+        sb.append("  bestq=\"\"; bestp=\"\"\n  while [ $# -ge 2 ]; do q=\"$1\"; p=\"$2\"; shift 2; case \"$q\" in raw|video) r=3;; img) r=2;; thumb) r=1;; *) r=0;; esac; if [ \"$r\" -gt \"$oldrank\" ] && [ -f \"$p\" ]; then bestq=\"$q\"; bestp=\"$p\"; break; fi; done\n");
+        sb.append("  if [ -z \"$bestp\" ]; then if [ -s \"$dest\" ] && [ -n \"$oldq\" ]; then echo \"$md5\t$oldq\texists\" >> \"$DONE\"; fi; return; fi\n");
+        sb.append("  if [ -s \"$dest\" ] && [ -z \"$oldq\" ]; then\n    ds=$(stat -c %s \"$dest\" 2>/dev/null || echo 0); bs=$(stat -c %s \"$bestp\" 2>/dev/null || echo 0)\n    if [ \"$ds\" -ge \"$bs\" ] && [ \"$bs\" -gt 0 ]; then echo \"$bestq\" > \"$dest.q\"; echo \"$md5\t$bestq\texists\" >> \"$DONE\"; return; fi\n  fi\n");
+        sb.append("  cp -f \"$bestp\" \"$dest.tmp\" && mv -f \"$dest.tmp\" \"$dest\" || return\n");
+        sb.append("  chown ").append(appUid).append(":").append(appUid).append(" \"$dest\" 2>/dev/null; chmod 644 \"$dest\"\n");
+        sb.append("  echo \"$bestq\" > \"$dest.q\"\n");
+        sb.append("  echo \"$md5\t$bestq\t$bestp\" >> \"$DONE\"\n}\n");
         for (QqParser.MediaRef r : res.media.values()) {
             if (ignoredMedia.contains(r.md5)) continue;
             if (!r.video) {
                 String destName = r.md5 + "." + r.ext;
-                sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5)).append(" ");
-                String q = r.sources.isEmpty() ? "raw" : r.sources.get(0)[0];
-                sb.append(shEscape(q));
-                for (String[] src : r.sources) appendPathVariants(sb, src[1]);
+                sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5));
+                for (String[] src : r.sources) appendSourceVariants(sb, src[0], src[1]);
                 sb.append("\n");
             } else {
                 String destName = r.md5 + ".mp4";
-                String q = r.sources.isEmpty() ? "video" : r.sources.get(0)[0];
-                sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5)).append(" ").append(shEscape(q));
-                if (!r.sources.isEmpty()) appendPathVariants(sb, r.sources.get(0)[1]);
+                sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5));
+                if (!r.sources.isEmpty()) appendSourceVariants(sb, "video", r.sources.get(0)[1]);
                 sb.append("\n");
                 String thumbDest = r.md5 + "_thumb.png";
-                sb.append("copy_one ").append(shEscape(thumbDest)).append(" ").append(shEscape(r.md5 + "_thumb")).append(" thumb");
-                if (r.sources.size() > 1) appendPathVariants(sb, r.sources.get(1)[1]);
+                sb.append("copy_one ").append(shEscape(thumbDest)).append(" ").append(shEscape(r.md5 + "_thumb"));
+                if (r.sources.size() > 1) appendSourceVariants(sb, "thumb", r.sources.get(1)[1]);
                 sb.append("\n");
             }
         }
@@ -410,16 +423,18 @@ final class SyncEngine {
                 try { crossSync(ctx, id.uin, g, mediaDir, ignoredMedia); } catch (Exception e) { log("交叉同步失败(不影响): " + e.getMessage()); }
             }
             markIgnored(g.getJSONArray("messages"), ignoredMedia);
-            try {
-                List<NestedTarget> targets = collectNestedTargets(g);
-                if (!targets.isEmpty()) {
-                    if (chatImgCache == null) {
-                        chatImgCache = listChatImgCache(ctx, appUid, filesDir);
-                        refChatImg = referencedChatImgNames(ctx, res);
+            if (settings.optBoolean("inferNestedImages", false)) {
+                try {
+                    List<NestedTarget> targets = collectNestedTargets(g);
+                    if (!targets.isEmpty()) {
+                        if (chatImgCache == null) {
+                            chatImgCache = listChatImgCache(ctx, appUid, filesDir);
+                            refChatImg = referencedChatImgNames(ctx, res);
+                        }
+                        inferNestedImages(ctx, targets, g, mediaDir, appUid, filesDir, chatImgCache, refChatImg, usedInferredCache, ignoredMedia);
                     }
-                    inferNestedImages(ctx, targets, g, mediaDir, appUid, filesDir, chatImgCache, refChatImg, usedInferredCache, ignoredMedia);
-                }
-            } catch (Exception e) { log("嵌套图片推断失败(不影响): " + e.getMessage()); }
+                } catch (Exception e) { log("嵌套图片推断失败(不影响): " + e.getMessage()); }
+            }
             // sort messages by ts, seq, id
             JSONArray sorted = sortMessages(g.getJSONArray("messages"));
             g.put("messages", sorted);
@@ -813,7 +828,7 @@ final class SyncEngine {
     }
 
     static final class CacheFile { long mtime; long size; String path; String name; }
-    static final class NestedTarget { JSONObject seg; long ts; int expected; }
+    static final class NestedTarget { JSONObject seg; long ts; long topTs; }
 
     static List<NestedTarget> collectNestedTargets(JSONObject g) throws Exception {
         List<NestedTarget> out = new ArrayList<>();
@@ -821,40 +836,27 @@ final class SyncEngine {
         if (msgs == null) return out;
         for (int i = 0; i < msgs.length(); i++) {
             JSONObject m = msgs.getJSONObject(i);
-            findNested(m.optJSONArray("segments"), m.optLong("ts", 0), out, false);
+            long ts = m.optLong("ts", 0);
+            findNested(m.optJSONArray("segments"), ts, ts, out, false);
         }
         return out;
     }
 
-    static void findNested(JSONArray segs, long ts, List<NestedTarget> out, boolean inside) throws Exception {
+    static void findNested(JSONArray segs, long itemTs, long topTs, List<NestedTarget> out, boolean inside) throws Exception {
         if (segs == null) return;
         for (int i = 0; i < segs.length(); i++) {
             JSONObject s = segs.getJSONObject(i);
             if (!"forward".equals(s.optString("k"))) continue;
             JSONArray items = s.optJSONArray("items");
             if (items == null || items.length() == 0) {
-                if (inside) {
-                    int c = countPreviewImages(s.optJSONArray("preview"));
-                    if (c > 0) { NestedTarget t = new NestedTarget(); t.seg = s; t.ts = ts; t.expected = c; out.add(t); }
-                }
+                if (inside) { NestedTarget t = new NestedTarget(); t.seg = s; t.ts = itemTs; t.topTs = topTs; out.add(t); }
             } else {
                 for (int j = 0; j < items.length(); j++) {
                     JSONObject it = items.getJSONObject(j);
-                    findNested(it.optJSONArray("segments"), it.optLong("ts", ts), out, true);
+                    findNested(it.optJSONArray("segments"), it.optLong("ts", itemTs), topTs, out, true);
                 }
             }
         }
-    }
-
-    static int countPreviewImages(JSONArray preview) throws Exception {
-        if (preview == null) return 0;
-        int n = 0;
-        for (int i = 0; i < preview.length(); i++) {
-            String t = preview.optString(i, "");
-            int idx = 0;
-            while ((idx = t.indexOf("[图片]", idx)) >= 0) { n++; idx += 4; }
-        }
-        return n;
     }
 
     static List<CacheFile> listChatImgCache(Context ctx, int appUid, File filesDir) throws Exception {
@@ -936,21 +938,11 @@ final class SyncEngine {
         int total = 0;
         for (int ti = 0; ti < targets.size(); ti++) {
             NestedTarget t = targets.get(ti);
-            if (t.expected <= 0 || t.ts <= 0) continue;
-            JSONArray have = t.seg.optJSONArray("inferred");
-            int need = t.expected - (have == null ? 0 : have.length());
-            if (need <= 0) continue;
-            long minT = t.ts - 30L * 86400, maxT = t.ts + 300;
-            List<CacheFile> cand = new ArrayList<>();
+            if (t.ts <= 0 && t.topTs <= 0) continue;
             for (CacheFile cf : cache) {
                 if (usedCache.contains(cf.name) || refNames.contains(cf.name)) continue;
-                if (cf.mtime < minT || cf.mtime > maxT) continue;
-                cand.add(cf);
-            }
-            cand.sort((a, b) -> Long.compare(Math.abs(t.ts - a.mtime), Math.abs(t.ts - b.mtime)));
-            int take = Math.min(need, cand.size());
-            for (int k = 0; k < take; k++) {
-                CacheFile cf = cand.get(k);
+                boolean hit = (t.ts > 0 && cf.mtime == t.ts) || (t.topTs > 0 && cf.mtime == t.topTs);
+                if (!hit) continue;
                 usedCache.add(cf.name);
                 sb.append("cpin ").append(shEscape(cf.path)).append(" ").append(ti).append(" ").append(cf.mtime).append(" ").append(shEscape(cf.name)).append("\n");
                 total++;
@@ -987,7 +979,7 @@ final class SyncEngine {
             for (int i = 0; i < arr.length(); i++) if (name.equals(arr.getJSONObject(i).optString("srcCache"))) dup = true;
             if (!dup) arr.put(inf);
             refNames.add(name);
-            log("嵌套推断: " + t.seg.optString("title", "") + " + " + dst.getName());
+            log("嵌套推断(严格时间): " + t.seg.optString("title", "") + " + " + dst.getName());
         }
     }
 
@@ -1000,6 +992,93 @@ final class SyncEngine {
             if (n >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F') return "webp";
         } catch (Exception ignored2) {}
         return "jpg";
+    }
+
+    static int removeAllInferred(Context ctx) throws Exception {
+        File vault = vault(ctx);
+        File[] pdirs = new File(vault, "profiles").listFiles();
+        if (pdirs == null) return 0;
+        int removedEntries = 0;
+        for (File pd : pdirs) {
+            if (!pd.isDirectory()) continue;
+            File[] gfs = new File(pd, "groups").listFiles();
+            if (gfs == null) continue;
+            Set<String> removedFiles = new HashSet<>();
+            final int[] entries = new int[]{0};
+            for (File gf : gfs) {
+                if (!gf.getName().endsWith(".json")) continue;
+                JSONObject g = readJson(gf);
+                if (g == null) continue;
+                JSONArray msgs = g.optJSONArray("messages");
+                boolean changed = false;
+                if (msgs != null) for (int i = 0; i < msgs.length(); i++) {
+                    if (stripInferredFromSegs(msgs.getJSONObject(i).optJSONArray("segments"), removedFiles, entries)) changed = true;
+                }
+                if (changed) writeText(gf, g.toString());
+            }
+            Set<String> keep = new HashSet<>();
+            for (File gf : gfs) {
+                if (!gf.getName().endsWith(".json")) continue;
+                JSONObject g = readJson(gf);
+                if (g == null) continue;
+                JSONArray msgs = g.optJSONArray("messages");
+                if (msgs != null) for (int i = 0; i < msgs.length(); i++) collectReferencedFiles(msgs.getJSONObject(i).optJSONArray("segments"), keep);
+            }
+            File mediaDir = new File(pd, "media");
+            File[] mfs = mediaDir.listFiles();
+            if (mfs != null) for (File f : mfs) {
+                String n = f.getName();
+                if (n.endsWith(".q")) {
+                    String base = n.substring(0, n.length() - 2);
+                    if (!keep.contains(base)) f.delete();
+                    continue;
+                }
+                if (!keep.contains(n)) {
+                    f.delete();
+                    new File(mediaDir, n + ".q").delete();
+                }
+            }
+            removedEntries += entries[0];
+        }
+        return removedEntries;
+    }
+
+    static boolean stripInferredFromSegs(JSONArray segs, Set<String> removedFiles, int[] entries) throws Exception {
+        boolean changed = false;
+        if (segs == null) return false;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            if (!"forward".equals(s.optString("k"))) continue;
+            JSONArray inf = s.optJSONArray("inferred");
+            if (inf != null) {
+                for (int j = 0; j < inf.length(); j++) {
+                    JSONObject in = inf.getJSONObject(j);
+                    String f = in.optString("file", "");
+                    if (!f.isEmpty()) removedFiles.add(f);
+                    entries[0]++;
+                }
+                s.remove("inferred");
+                changed = true;
+            }
+            JSONArray items = s.optJSONArray("items");
+            if (items != null) for (int j = 0; j < items.length(); j++) {
+                if (stripInferredFromSegs(items.getJSONObject(j).optJSONArray("segments"), removedFiles, entries)) changed = true;
+            }
+        }
+        return changed;
+    }
+
+    static void collectReferencedFiles(JSONArray segs, Set<String> keep) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            String f = s.optString("file", "");
+            if (!f.isEmpty()) keep.add(f.substring(f.lastIndexOf('/') + 1));
+            String th = s.optString("thumb", "");
+            if (!th.isEmpty()) keep.add(th.substring(th.lastIndexOf('/') + 1));
+            JSONArray items = s.optJSONArray("items");
+            if (items != null) for (int j = 0; j < items.length(); j++) collectReferencedFiles(items.getJSONObject(j).optJSONArray("segments"), keep);
+        }
     }
 
     /** Preserve inferred nested-image arrays when a forward message is replaced by a fresh parse. */

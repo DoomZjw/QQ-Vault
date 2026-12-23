@@ -112,9 +112,11 @@ public final class MainActivity extends Activity {
                         runOnUiThread(() -> toast(msg));
                     } else if ("delete".equals(action) || "purge".equals(action)) {
                         ArchiveOps.deleteMedia(MainActivity.this, uin, gid, md5, "purge".equals(action));
+                        final String act = "purge".equals(action) ? "purge" : "delete";
+                        final String safeMd5 = md5 == null ? "" : md5.replaceAll("[^a-fA-F0-9_]", "");
                         runOnUiThread(() -> {
                             toast("purge".equals(action) ? "已永久删除，之后同步不再同步这张图" : "已从本机归档删除（下次同步可能恢复）");
-                            if (web != null) web.evaluateJavascript("window.qqvaultReload && window.qqvaultReload()", null);
+                            if (web != null) web.evaluateJavascript("window.qqvaultMediaChanged && window.qqvaultMediaChanged('" + act + "','" + safeMd5 + "')", null);
                         });
                     }
                 } catch (Exception e) { runOnUiThread(() -> toast("操作失败: " + e.getMessage())); }
