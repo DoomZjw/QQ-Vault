@@ -29,18 +29,23 @@ import org.json.JSONObject;
 final class SyncEngine {
     static String QQ_DB = "/data/user/0/com.tencent.mobileqq/databases/nt_db";
     static String QQ_UID = "/data/user/0/com.tencent.mobileqq/files/uid";
-    static String QQ_MEDIA = "/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ";
+    static String QQ_MEDIA = "/data/media/0/Android/data/com.tencent.mobileqq/Tencent/MobileQQ";
 
     static final AtomicBoolean RUNNING = new AtomicBoolean(false);
     static volatile String phase = "";
     static volatile String lastError = null;
     static final List<String> LOG = Collections.synchronizedList(new ArrayList<>());
+    static volatile long T0 = 0;
 
     static File vault(Context c) { return new File(c.getFilesDir(), "vault"); }
     static File settingsFile(Context c) { return new File(vault(c), "settings.json"); }
     static File profilesFile(Context c) { return new File(vault(c), "profiles.json"); }
 
-    static void log(String s) { LOG.add(s); if (LOG.size() > 400) LOG.remove(0); }
+    static void log(String s) {
+        long el = T0 > 0 ? System.currentTimeMillis() - T0 : 0;
+        LOG.add("[" + el + "ms] " + s);
+        if (LOG.size() > 400) LOG.remove(0);
+    }
 
     static String readText(File f) { try { return new String(SqlCipherDecrypt.readAll(f), StandardCharsets.UTF_8); } catch (Exception e) { return null; } }
     static void writeText(File f, String s) throws Exception {
@@ -77,6 +82,17 @@ final class SyncEngine {
     }
 
     static String shEscape(String s) { return "'" + s.replace("'", "'\\''") + "'"; }
+
+    /** Append a path and its /sdcard <-> /data/media/0 variant (app mount namespaces may hide /sdcard/Android/data). */
+    static void appendPathVariants(StringBuilder sb, String path) {
+        sb.append(" ").append(shEscape(path));
+        String alt = null;
+        String pre = "/data/media/0/Android/data/";
+        String sd = "/sdcard/Android/data/";
+        if (path.startsWith(pre)) alt = sd + path.substring(pre.length());
+        else if (path.startsWith(sd)) alt = pre + path.substring(sd.length());
+        if (alt != null) sb.append(" ").append(shEscape(alt));
+    }
 
     /** Run a shell script as root; tries common su locations if the first is missing. */
     static String runRoot(String scriptPath, File workDir) {
@@ -127,7 +143,7 @@ final class SyncEngine {
 
     static void run(Context ctx) {
         if (!RUNNING.compareAndSet(false, true)) return;
-        lastError = null; LOG.clear();
+        lastError = null; LOG.clear(); T0 = System.currentTimeMillis();
         try {
             syncInternal(ctx);
         } catch (Throwable t) {
@@ -135,6 +151,14 @@ final class SyncEngine {
             log("失败: " + lastError);
         } finally {
             phase = "";
+            // persist last sync log for troubleshooting
+            try {
+                StringBuilder sb = new StringBuilder();
+                sb.append("time=").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date()))
+                  .append(" error=").append(lastError == null ? "null" : lastError).append("\n");
+                synchronized (LOG) { for (String l : LOG) sb.append(l).append("\n"); }
+                writeText(new File(vault(ctx), "last-sync.log"), sb.toString());
+            } catch (Exception ignored) {}
             RUNNING.set(false);
         }
     }
@@ -222,24 +246,26 @@ final class SyncEngine {
                 sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5)).append(" ");
                 String q = r.sources.isEmpty() ? "raw" : r.sources.get(0)[0];
                 sb.append(shEscape(q));
-                for (String[] src : r.sources) sb.append(" ").append(shEscape(src[1]));
+                for (String[] src : r.sources) appendPathVariants(sb, src[1]);
                 sb.append("\n");
             } else {
                 String destName = r.md5 + ".mp4";
                 String q = r.sources.isEmpty() ? "video" : r.sources.get(0)[0];
                 sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5)).append(" ").append(shEscape(q));
-                if (!r.sources.isEmpty()) sb.append(" ").append(shEscape(r.sources.get(0)[1]));
+                if (!r.sources.isEmpty()) appendPathVariants(sb, r.sources.get(0)[1]);
                 sb.append("\n");
                 String thumbDest = r.md5 + "_thumb.png";
                 sb.append("copy_one ").append(shEscape(thumbDest)).append(" ").append(shEscape(r.md5 + "_thumb")).append(" thumb");
-                if (r.sources.size() > 1) sb.append(" ").append(shEscape(r.sources.get(1)[1]));
+                if (r.sources.size() > 1) appendPathVariants(sb, r.sources.get(1)[1]);
                 sb.append("\n");
             }
         }
         sb.append("restorecon -R \"$V/media\" 2>/dev/null || true\n");
         sb.append("echo MEDIA_DONE\n");
         writeText(sh2, sb.toString());
+        log("媒体脚本 " + sb.length() + " 字节");
         String out2 = runRoot(sh2.getAbsolutePath(), filesDir);
+        for (String ln : out2.split("\n")) { String t = ln.trim(); if (!t.isEmpty() && !"MEDIA_DONE".equals(t)) log("媒体输出: " + t); }
         log("媒体归档: " + (out2.contains("MEDIA_DONE") ? "OK" : out2.trim()));
 
         // quality map
@@ -250,6 +276,8 @@ final class SyncEngine {
                 if (p.length >= 2) quality.put(p[0], p[1]);
             }
         }
+        File[] mf = mediaDir.listFiles();
+        log("媒体完成表 " + quality.size() + " 条, 媒体目录文件数 " + (mf == null ? 0 : mf.length));
 
         // avatars (best-effort)
         phase = "头像";

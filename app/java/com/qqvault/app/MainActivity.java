@@ -50,6 +50,12 @@ public final class MainActivity extends Activity {
             web.loadUrl(server.url());
             JSONObject st = SyncEngine.readJson(SyncEngine.settingsFile(this));
             if (st != null) SyncScheduler.apply(this, st);
+            if (getIntent() != null && getIntent().getBooleanExtra("sync", false)) {
+                new Thread(() -> {
+                    SyncEngine.run(MainActivity.this);
+                    runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.qqvaultReload && window.qqvaultReload()", null); });
+                }, "qqv-ifsync").start();
+            }
         } catch (Exception e) { Toast.makeText(this, "本地服务启动失败: " + e.getMessage(), Toast.LENGTH_LONG).show(); }
     }
 

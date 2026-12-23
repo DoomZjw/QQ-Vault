@@ -186,7 +186,7 @@ function segHtml(s, msg) {
       if (s.status === 'ok' && s.file) {
         return `<span class="seg-img-wrap" data-img="${escAttr(s.md5 || '')}" data-file="${escAttr(s.file)}" data-ts="${msg && msg.ts || 0}">
           <img class="seg-img" loading="lazy" src="${escAttr(mediaUrl(s.file))}" alt="图片" onerror="this.parentElement.classList.add('broken');this.remove()">
-          ${s.quality ? `<span class="q">${esc(s.quality)}</span>` : ''}</span>`;
+          ${['raw','img','thumb'].includes(s.quality) ? `<span class="q">${esc(s.quality)}</span>` : ''}</span>`;
       }
       return `<div class="img-missing">图片已过期 / 未缓存</div>`;
     }

@@ -11,6 +11,13 @@
 - **撤回处理增强**：源库同 id 消息内容被清空（空白记录）时不覆盖旧内容；`syncRetractions` 开则保留旧内容并标 `recalled=true`，关则保留旧记录不动；源库整条记录消失的同样按该开关处理。重跑完整同步管道测试仍通过。
 - **归档导出/导入**（JVM + 桩）：zip 含 manifest/profile/group 与媒体/头像；导入到新账号目录后消息顺序与时间戳保持、媒体与头像写回、index 统计（messageCount/images）正确；导入已改为流式写临时文件再移动，避免大归档占用内存。
 
+## 真机验证（2026-12-23，QQ 9.3.5 / Android 16 / 群藏 1.0）
+
+- 首轮真机同步发现媒体全部显示「图片已过期/未缓存」：排查为 App 的 `su` 进程处于应用挂载命名空间，`/sdcard/Android/data/com.tencent.mobileqq` 不可见（而 `/data/media/0/Android/data/...` 可见）。已把媒体根路径改为 `/data/media/0/...`，并在脚本里同时保留 `/sdcard` 变体做回退。
+- 修复后真机同步成功：1 个群、1165 条消息、1473 个媒体文件（938MB，raw/img/thumb 和视频/封面），1496 张图片状态 ok、897 张已过期/未缓存；同步耗时约 45 秒（全量复制），二次同步会跳过已有文件。
+- 同步日志持久化到 `vault/last-sync.log`；`am start -n com.qqvault.app/.MainActivity --ez sync true` 可在启动时触发同步（调试用）。
+- 真机截图确认聊天界面能正常显示原图、头像、群主标识与 1165 条消息计数。
+
 ## 尚未完成
 
 - 真机安装 APK、SukiSU 授权 root、在 App 内实际同步一次并回归（需要用户在手机确认卡/手动安装后继续）。
