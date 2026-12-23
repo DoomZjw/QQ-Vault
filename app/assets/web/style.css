@@ -155,3 +155,14 @@ select{font:inherit;font-size:13px;padding:4px 8px;border-radius:8px;border:1px 
 
 /* media action menu is a separate overlay so forward/nested sheets stay open underneath */
 #menu{z-index:92}
+
+/* global sync progress indicator */
+.sync-indicator{position:fixed;top:calc(env(safe-area-inset-top) + 9px);left:50%;transform:translateX(-50%);width:min(92vw,420px);display:flex;align-items:center;gap:10px;padding:11px 14px 13px;border-radius:14px;background:rgba(24,24,28,.92);color:#fff;z-index:85;box-shadow:0 6px 22px rgba(0,0,0,.35);overflow:hidden}
+.sync-spinner{width:20px;height:20px;flex:none;border:2px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:qspin .8s linear infinite}
+@keyframes qspin{to{transform:rotate(360deg)}}
+.sync-indicator-text{display:flex;flex-direction:column;min-width:0;flex:1}
+.sync-indicator-text b{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sync-indicator-text span{font-size:11px;opacity:.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.sync-progress{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(255,255,255,.12);overflow:hidden}
+.sync-progress i{display:block;height:100%;width:38%;background:#8f7bff;border-radius:2px;animation:qbar 1.2s ease-in-out infinite}
+@keyframes qbar{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}

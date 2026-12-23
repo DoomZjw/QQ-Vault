@@ -189,6 +189,7 @@ final class SyncEngine {
             settings.put("syncRetractions", false);
             settings.put("experimentalCrossSync", true);
             settings.put("inferNestedImages", false);
+            settings.put("inferNestedRangeHours", 0);
             writeText(settingsFile(ctx), settings.toString());
         }
         return settings;
@@ -338,6 +339,7 @@ final class SyncEngine {
         sb.append("restorecon -R \"$V/media\" 2>/dev/null || true\n");
         sb.append("echo MEDIA_DONE\n");
         writeText(sh2, sb.toString());
+        phase = "复制媒体文件（可能有原图升级）";
         log("媒体脚本 " + sb.length() + " 字节");
         String out2 = runRoot(sh2.getAbsolutePath(), filesDir);
         for (String ln : out2.split("\n")) { String t = ln.trim(); if (!t.isEmpty() && !"MEDIA_DONE".equals(t)) log("媒体输出: " + t); }
@@ -431,7 +433,10 @@ final class SyncEngine {
                             chatImgCache = listChatImgCache(ctx, appUid, filesDir);
                             refChatImg = referencedChatImgNames(ctx, res);
                         }
-                        inferNestedImages(ctx, targets, g, mediaDir, appUid, filesDir, chatImgCache, refChatImg, usedInferredCache, ignoredMedia);
+                        int rangeH = Math.max(0, Math.min(72, settings.optInt("inferNestedRangeHours", 0)));
+                        phase = "补嵌套转发图片（时间范围 ±" + rangeH + " 小时）";
+                        inferNestedImages(ctx, targets, g, mediaDir, appUid, filesDir, chatImgCache, refChatImg, usedInferredCache, ignoredMedia, rangeH * 3600L);
+                        phase = "写入归档";
                     }
                 } catch (Exception e) { log("嵌套图片推断失败(不影响): " + e.getMessage()); }
             }
@@ -929,7 +934,7 @@ final class SyncEngine {
         }
     }
 
-    static void inferNestedImages(Context ctx, List<NestedTarget> targets, JSONObject g, File mediaDir, int appUid, File filesDir, List<CacheFile> cache, Set<String> refNames, Set<String> usedCache, Set<String> ignored) throws Exception {
+    static void inferNestedImages(Context ctx, List<NestedTarget> targets, JSONObject g, File mediaDir, int appUid, File filesDir, List<CacheFile> cache, Set<String> refNames, Set<String> usedCache, Set<String> ignored, long rangeSec) throws Exception {
         if (targets.isEmpty() || cache.isEmpty()) return;
         StringBuilder sb = new StringBuilder();
         sb.append("#!/system/bin/sh\n");
@@ -941,7 +946,7 @@ final class SyncEngine {
             if (t.ts <= 0 && t.topTs <= 0) continue;
             for (CacheFile cf : cache) {
                 if (usedCache.contains(cf.name) || refNames.contains(cf.name)) continue;
-                boolean hit = (t.ts > 0 && cf.mtime == t.ts) || (t.topTs > 0 && cf.mtime == t.topTs);
+                boolean hit = (t.ts > 0 && Math.abs(cf.mtime - t.ts) <= rangeSec) || (t.topTs > 0 && Math.abs(cf.mtime - t.topTs) <= rangeSec);
                 if (!hit) continue;
                 usedCache.add(cf.name);
                 sb.append("cpin ").append(shEscape(cf.path)).append(" ").append(ti).append(" ").append(cf.mtime).append(" ").append(shEscape(cf.name)).append("\n");
@@ -949,7 +954,8 @@ final class SyncEngine {
             }
         }
         sb.append("echo INFER_DONE\n");
-        if (total == 0) return;
+        if (total == 0) { log("嵌套推断: 时间范围 ±" + (rangeSec / 3600) + " 小时，未匹配到缓存图"); return; }
+        log("嵌套推断: 时间范围 ±" + (rangeSec / 3600) + " 小时，候选 " + total + " 张");
         File script = new File(filesDir, "scripts/infer_nested.sh");
         writeText(script, sb.toString());
         String out = runRoot(script.getAbsolutePath(), filesDir);
@@ -979,7 +985,7 @@ final class SyncEngine {
             for (int i = 0; i < arr.length(); i++) if (name.equals(arr.getJSONObject(i).optString("srcCache"))) dup = true;
             if (!dup) arr.put(inf);
             refNames.add(name);
-            log("嵌套推断(严格时间): " + t.seg.optString("title", "") + " + " + dst.getName());
+            log("嵌套推断(时间范围 ±" + (rangeSec / 3600) + "h): " + t.seg.optString("title", "") + " + " + dst.getName());
         }
     }
 

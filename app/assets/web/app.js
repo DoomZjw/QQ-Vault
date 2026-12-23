@@ -30,6 +30,22 @@ function toast(msg, ms = 1800) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
+function showSyncIndicator(phase, detail) {
+  const el = $('#sync-indicator'); if (!el) return;
+  el.classList.remove('hidden');
+  const p = $('#sync-phase'), d = $('#sync-detail');
+  if (p) p.textContent = phase || '同步中…';
+  if (d) d.textContent = detail || '';
+}
+function hideSyncIndicator() { const el = $('#sync-indicator'); if (el) el.classList.add('hidden'); }
+function inferRangeLabel(h) {
+  h = Number(h) || 0;
+  if (h <= 0) return '精确匹配（0 小时）';
+  if (h >= 72) return '±3 天（72 小时）';
+  if (h % 24 === 0) return `±${h / 24} 天（${h} 小时）`;
+  return `±${h} 小时`;
+}
+
 async function apiGet(url) {
   const r = await fetch(url, { cache: 'no-store' });
   if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -223,6 +239,7 @@ async function boot() {
     const want = profs.active || (state.profiles[0] && state.profiles[0].uin);
     if (want) { await loadProfile(want); render(); }
     else showEmptyState();
+    watchRunningSync();
   } catch (e) {
     $('#view').innerHTML = `<div class="empty">加载失败：${esc(e.message || e)}<br><br>${esc(location.href)}</div>`;
   }
@@ -511,7 +528,7 @@ function openForward(seg, msg) {
       html += `</div>`;
     } else if ((seg.preview || []).some((t) => String(t).includes('[图片]'))) {
       html += state.settings.inferNestedImages
-        ? `<div class="hint" style="white-space:normal;margin-top:8px">已开启“补嵌套聊天记录图”，但严格按嵌套转发/外层转发时间没有匹配到 QQ 缓存图片（本地没有嵌套内消息时间，可能补不到）。</div>`
+        ? `<div class="hint" style="white-space:normal;margin-top:8px">已开启“补嵌套聊天记录图”（时间范围 ${inferRangeLabel(state.settings.inferNestedRangeHours || 0)}），但没有匹配到 QQ 缓存图片（本地没有嵌套内消息时间，可能补不到）。</div>`
         : `<div class="hint" style="white-space:normal;margin-top:8px">未开启“补嵌套聊天记录图”，可在设置里开启（按时间严格匹配缓存图，可能错读）。</div>`;
     }
     html += `<div class="hint" style="white-space:normal;margin-top:8px">QQ 本地数据库里这条转发只有摘要，没有子消息明细（需要联网才能拉取）。${inferred.length ? '上面的图片是按缓存时间推断的，可能不准。' : ''}</div></div>`;
@@ -935,7 +952,8 @@ function openSettings() {
     </select></div>
     <div class="set-row"><div><div>同步撤回</div><div class="desc">源库里消失的消息在本机标记为“已撤回”；关闭则保留</div></div><div class="switch ${s.syncRetractions ? 'on' : ''}" data-toggle="syncRetractions"></div></div>
     <div class="set-row"><div><div>实验性：跨账号同群补齐</div><div class="desc">同群号不同账号之间自动合并缺失消息，并从其他账号归档补齐图片</div></div><div class="switch ${s.experimentalCrossSync !== false ? 'on' : ''}" data-toggle="experimentalCrossSync"></div></div>
-    <div class="set-row"><div><div>补嵌套聊天记录图</div><div class="desc">实验性：严格按嵌套转发/外层转发时间匹配 QQ 缓存图的修改时间，可能错读、可能补不到；默认关，已有推断图需用下方按钮清理</div></div><div class="switch ${s.inferNestedImages === true ? 'on' : ''}" data-toggle="inferNestedImages"></div></div>
+    <div class="set-row"><div><div>补嵌套聊天记录图</div><div class="desc">实验性：按嵌套转发/外层转发时间匹配 QQ 缓存图的修改时间（默认精确，可调范围）、可能错读、可能补不到；默认关，已有推断图需用下方按钮清理</div></div><div class="switch ${s.inferNestedImages === true ? 'on' : ''}" data-toggle="inferNestedImages"></div></div>
+    ${s.inferNestedImages ? `<div class="set-row"><div><div>时间匹配范围</div><div class="desc" id="infer-range-label">${inferRangeLabel(s.inferNestedRangeHours || 0)}</div></div><input type="range" id="infer-range" min="0" max="72" step="1" value="${Number(s.inferNestedRangeHours || 0)}" style="width:42%;max-width:160px"></div>` : ''}
 
     <div class="log hidden" id="sync-log"></div>
   </div>
@@ -957,9 +975,16 @@ function openSettings() {
   const body = $('#sheet-body');
   $('#sync-btn', body).addEventListener('click', () => startSyncFlow());
   $('#pick-groups', body).addEventListener('click', () => startSyncFlow(true));
-  $$('[data-toggle]', body).forEach((el) => el.addEventListener('click', () => {
-    const key = el.dataset.toggle; el.classList.toggle('on'); saveSettings({ [key]: el.classList.contains('on') });
+  $$('[data-toggle]', body).forEach((el) => el.addEventListener('click', async () => {
+    const key = el.dataset.toggle; el.classList.toggle('on');
+    await saveSettings({ [key]: el.classList.contains('on') });
+    if (key === 'inferNestedImages') openSettings();
   }));
+  const inferRange = $('#infer-range', body);
+  if (inferRange) {
+    inferRange.addEventListener('input', () => { const lab = $('#infer-range-label', body); if (lab) lab.textContent = inferRangeLabel(parseInt(inferRange.value, 10)); });
+    inferRange.addEventListener('change', () => { saveSettings({ inferNestedRangeHours: parseInt(inferRange.value, 10) || 0 }); });
+  }
   $('#sync-interval', body).addEventListener('change', (e) => saveSettings({ autoSyncIntervalMin: parseInt(e.target.value, 10) }));
   $$('[data-theme]', body).forEach((el) => el.addEventListener('click', () => { applyTheme(el.dataset.theme); openSettings(); toast('已切换主题'); }));
   $('#export-btn', body).addEventListener('click', () => {
@@ -1005,10 +1030,11 @@ async function doSync() {
   if (btn) btn.disabled = true;
   if (st) st.textContent = '同步中…';
   if (lg) lg.classList.remove('hidden');
+  showSyncIndicator('正在读取 QQ 数据库（root 只读）', '');
   try {
     const r = await apiPost('/api/sync', {});
     if (!r || r.started === false) {
-      state.syncing = false;
+      state.syncing = false; hideSyncIndicator();
       if (st) st.textContent = (r && r.error) || '无法同步';
       if (lg) lg.textContent = (r && r.error) || '';
       if (btn) btn.disabled = false;
@@ -1016,20 +1042,45 @@ async function doSync() {
     }
     await pollSync();
   } catch (e) {
-    state.syncing = false; if (st) st.textContent = '同步失败：' + (e.message || e); if (btn) btn.disabled = false;
+    state.syncing = false; hideSyncIndicator(); if (st) st.textContent = '同步失败：' + (e.message || e); if (btn) btn.disabled = false;
   }
 }
 async function pollSync() {
+  if (state._polling) return;
+  state._polling = true;
   const st = $('#sync-status'), lg = $('#sync-log');
-  for (let i = 0; i < 3600; i++) {
-    const s = await apiGet('/api/status').catch(() => null);
-    if (!s) break;
-    if (lg && s.log) lg.textContent = Array.isArray(s.log) ? s.log.join('\n') : s.log;
-    if (st) st.textContent = s.syncing ? (s.phase || '同步中…') : (s.error ? '同步失败：' + s.error : '同步完成');
-    if (!s.syncing) { state.syncing = false; if (s.error) toast('同步失败：' + s.error, 3000); else toast('同步完成'); await reloadData(); if (!$('#sheet').classList.contains('hidden')) openSettings(); return; }
-    await new Promise((r) => setTimeout(r, 700));
-  }
-  state.syncing = false;
+  try {
+    for (let i = 0; i < 3600; i++) {
+      const s = await apiGet('/api/status').catch(() => null);
+      if (!s) break;
+      if (lg && s.log) lg.textContent = Array.isArray(s.log) ? s.log.join('\n') : s.log;
+      if (st) st.textContent = s.syncing ? (s.phase || '同步中…') : (s.error ? '同步失败：' + s.error : '同步完成');
+      if (s.syncing) {
+        const last = Array.isArray(s.log) && s.log.length ? String(s.log[s.log.length - 1]).replace(/^\[\d+ms\]\s*/, '') : '';
+        showSyncIndicator(s.phase || '同步中…', last);
+      }
+      if (!s.syncing) {
+        hideSyncIndicator(); state.syncing = false;
+        if (s.error) toast('同步失败：' + s.error, 3000); else toast('同步完成');
+        await reloadData(); if (!$('#sheet').classList.contains('hidden')) openSettings(); return;
+      }
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    hideSyncIndicator(); state.syncing = false;
+  } finally { state._polling = false; }
+}
+
+async function watchRunningSync() {
+  if (state._polling || state.syncing) return;
+  try {
+    const s = await apiGet('/api/status');
+    if (s && s.syncing) {
+      state.syncing = true;
+      const last = Array.isArray(s.log) && s.log.length ? String(s.log[s.log.length - 1]).replace(/^\[\d+ms\]\s*/, '') : '';
+      showSyncIndicator(s.phase || '同步中…', last);
+      await pollSync();
+    }
+  } catch (e) {}
 }
 
 async function reloadData() {
