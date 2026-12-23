@@ -40,6 +40,126 @@ async function apiPost(url, obj) {
   return r.json().catch(() => ({}));
 }
 
+/* ---------------- overlay history: Android back gesture closes overlays ---------------- */
+state.pushedDepth = state.pushedDepth || 0;
+function overlayPush() { try { history.pushState({ qov: 1 }, ''); state.pushedDepth = (state.pushedDepth || 0) + 1; } catch (e) {} }
+window.addEventListener('popstate', () => {
+  if (state.pushedDepth > 0) state.pushedDepth--;
+  if (!$('#lightbox').classList.contains('hidden')) { hideLightboxDirect(); return; }
+  if (!$('#sheet').classList.contains('hidden')) hideSheetDirect();
+});
+function hideLightboxDirect() { $('#lightbox').classList.add('hidden'); $('#lb-img').src = ''; state.lbList = []; state.lbIdx = 0; }
+function hideSheetDirect() { $('#sheet').classList.add('hidden'); }
+function overlayClose() {
+  const open = !$('#lightbox').classList.contains('hidden') || !$('#sheet').classList.contains('hidden');
+  if (open && state.pushedDepth > 0) { try { history.back(); return; } catch (e) {} }
+  hideLightboxDirect(); hideSheetDirect();
+}
+
+/* ---------------- jump to bottom ---------------- */
+function updateJumpBtn() {
+  const v = $('#view'), btn = $('#jump-bottom'); if (!v || !btn) return;
+  const can = v.scrollHeight > v.clientHeight + 40;
+  const atBottom = v.scrollTop + v.clientHeight >= v.scrollHeight - 80;
+  btn.classList.toggle('hidden', !can || atBottom || !$('#lightbox').classList.contains('hidden') || !$('#sheet').classList.contains('hidden'));
+}
+
+/* ---------------- long press & media menu ---------------- */
+let lpTimer = null, lpStart = null, lpFiredAt = 0;
+function lpSuppressed() { return Date.now() - lpFiredAt < 700; }
+function attachLongPress(el, infoProvider) {
+  if (!el) return;
+  const start = (x, y) => { lpStart = { x, y }; clearTimeout(lpTimer); lpTimer = setTimeout(() => { const info = typeof infoProvider === 'function' ? infoProvider() : infoProvider; if (info && info.md5) { lpFiredAt = Date.now(); openMediaMenu(info); } }, 520); };
+  const move = (x, y) => { if (lpStart && (Math.abs(x - lpStart.x) > 12 || Math.abs(y - lpStart.y) > 12)) { clearTimeout(lpTimer); lpStart = null; } };
+  const end = () => { clearTimeout(lpTimer); lpStart = null; };
+  el.addEventListener('touchstart', (e) => { const t = e.touches[0]; start(t.clientX, t.clientY); }, { passive: true });
+  el.addEventListener('touchmove', (e) => { const t = e.touches[0]; move(t.clientX, t.clientY); }, { passive: true });
+  el.addEventListener('touchend', end, { passive: true });
+  el.addEventListener('touchcancel', end, { passive: true });
+  el.addEventListener('mousedown', (e) => { if (e.button === 0) start(e.clientX, e.clientY); });
+  el.addEventListener('mousemove', (e) => move(e.clientX, e.clientY));
+  el.addEventListener('mouseup', end);
+  el.addEventListener('mouseleave', end);
+  el.addEventListener('contextmenu', (e) => { e.preventDefault(); const info = typeof infoProvider === 'function' ? infoProvider() : infoProvider; if (info && info.md5) { lpFiredAt = Date.now(); openMediaMenu(info); } });
+}
+
+function saveImageFile(file, md5) {
+  if (!file) { toast('没有可保存的图片文件'); return; }
+  if (window.QQVaultBridge && window.QQVaultBridge.mediaAction) { window.QQVaultBridge.mediaAction(state.active, state.gid, md5 || '', file, 'save'); toast('正在保存到相册…'); }
+  else if (window.QQVaultBridge && window.QQVaultBridge.saveImage) { window.QQVaultBridge.saveImage(state.active, file); toast('正在保存到相册…'); }
+  else toast('保存到相册功能在 App 内可用');
+}
+function mediaActionAvailable() { return !!(window.QQVaultBridge && window.QQVaultBridge.mediaAction); }
+
+function openMediaMenu(info) {
+  if (!info || !info.md5) return;
+  const uin = state.active, gid = state.gid;
+  const html = `<div class="set-group"><div class="hint" style="margin-bottom:6px">${esc(info.file ? info.file.split('/').pop() : info.md5)}</div>
+    <button class="menu-btn primary" id="m-save">保存到相册</button>
+    <button class="menu-btn" id="m-del">删除</button>
+    <button class="menu-btn danger" id="m-purge">永久删除</button>
+    <div class="hint">删除：从本机归档移除，之后同步可能恢复。永久删除：以后同步不再同步这张图（不影响 QQ 缓存）。</div></div>`;
+  openSheet('图片操作', html);
+  $('#m-save').addEventListener('click', () => { saveImageFile(info.file, info.md5); closeSheet(); });
+  $('#m-del').addEventListener('click', () => {
+    if (!mediaActionAvailable()) { toast('App 内可用'); return; }
+    window.QQVaultBridge.mediaAction(uin, gid, info.md5, info.file || '', 'delete');
+    toast('已从本机归档删除');
+    closeSheet();
+  });
+  $('#m-purge').addEventListener('click', () => {
+    const warn = `<div class="set-group"><div class="hint" style="color:#ff3b30;font-size:13px;line-height:1.7">永久删除这张图？<br>本机归档会移除它，并且之后每次同步都不会再同步这张图。QQ 自己的缓存不受影响。</div>
+      <button class="menu-btn danger" id="m-purge-yes">永久删除</button>
+      <button class="menu-btn" id="m-purge-no">取消</button></div>`;
+    $('#sheet-title').textContent = '永久删除';
+    $('#sheet-body').innerHTML = warn;
+    $('#m-purge-no').addEventListener('click', closeSheet);
+    $('#m-purge-yes').addEventListener('click', () => {
+      if (!mediaActionAvailable()) { toast('App 内可用'); return; }
+      window.QQVaultBridge.mediaAction(uin, gid, info.md5, info.file || '', 'purge');
+      toast('已永久删除，之后不再同步这张图');
+      closeSheet();
+    });
+  });
+}
+
+/* ---------------- group selection before first sync ---------------- */
+async function startSyncFlow(forcePick) {
+  if (state.syncing) return;
+  let disc = null;
+  try { disc = await apiPost('/api/discover-groups', {}); } catch (e) { disc = null; }
+  if (!disc || !disc.ok) {
+    if (disc && disc.error) toast('读取群列表失败: ' + disc.error, 3000);
+    else toast('读取群列表失败（网页预览模式不支持）', 3000);
+    return;
+  }
+  const uin = disc.uin; const groups = disc.groups || [];
+  let sel = disc.selected;
+  if (!sel && state.settings.selectedGroups && state.settings.selectedGroups[uin]) sel = state.settings.selectedGroups[uin];
+  if (!forcePick && sel && sel.length) { doSync(); return; }
+  showGroupChooser(uin, groups, sel || []);
+}
+function showGroupChooser(uin, groups, preselected) {
+  const pre = new Set((preselected || []).map(String));
+  const all = preselected && preselected.length ? pre : new Set((groups || []).map((g) => String(g.id)));
+  let html = `<div class="hint" style="margin-bottom:8px">选择要读取/镜像的群（可多选），不需要的群不会被归档。以后可在设置里重新选择。</div><div class="set-group">`;
+  for (const g of groups || []) {
+    html += `<label class="list-item"><input type="checkbox" class="grp-cb" value="${escAttr(g.id)}" ${all.has(String(g.id)) ? 'checked' : ''} style="width:18px;height:18px"><span class="t"><b>${esc(g.name || g.id)}</b><small>${esc(g.id)} · ${g.messageCount || 0} 条 · ${g.memberCount || 0} 人</small></span></label>`;
+  }
+  html += `</div><div style="display:flex;gap:10px;margin-top:10px"><button class="btn secondary" id="grp-all" style="flex:1">全选</button><button class="btn" id="grp-ok" style="flex:1">确定并同步</button></div>`;
+  openSheet('选择要读取的群', html);
+  $('#grp-all').addEventListener('click', () => $$('.grp-cb', $('#sheet-body')).forEach((c) => { c.checked = true; }));
+  $('#grp-ok').addEventListener('click', async () => {
+    const gids = $$('.grp-cb', $('#sheet-body')).filter((c) => c.checked).map((c) => c.value);
+    if (!gids.length) { toast('至少选择一个群'); return; }
+    const r = await apiPost('/api/select-groups', { uin, gids });
+    if (!r || !r.ok) { toast('保存选择失败: ' + ((r && r.error) || '')); return; }
+    state.settings.selectedGroups = Object.assign({}, state.settings.selectedGroups || {}, { [uin]: gids });
+    closeSheet();
+    doSync();
+  });
+}
+
 function frameSrc(si) {
   if (!si) return '';
   if (si.frame) return avatarUrl(si.frame);
@@ -82,8 +202,8 @@ function showEmptyState() {
   const paw = $('#profile-avatar-wrap'); if (paw) paw.outerHTML = avatarHtml('', '?', 'sm').replace('class="avatar-wrap sm"', 'class="avatar-wrap sm" id="profile-avatar-wrap"');
   const gaw = $('#group-avatar-wrap'); if (gaw) gaw.outerHTML = avatarHtml('', '群', 'sm').replace('class="avatar-wrap sm"', 'class="avatar-wrap sm" id="group-avatar-wrap"');
   const v = $('#view');
-  v.innerHTML = `<div class="empty">还没有同步过 QQ 群聊<br><br><button class="btn" id="empty-sync">打开设置并同步</button><div class="hint" style="margin-top:14px">首次同步会请求 root 权限（SukiSU 弹窗里允许并记住）</div></div>`;
-  const b = $('#empty-sync'); if (b) b.addEventListener('click', openSettings);
+  v.innerHTML = `<div class="empty">还没有同步过 QQ 群聊<br><br><button class="btn" id="empty-sync">选择群并同步</button><div class="hint" style="margin-top:14px">首次同步会先列出群让你选择，然后请求 root 权限（SukiSU 弹窗里允许并记住）</div></div>`;
+  const b = $('#empty-sync'); if (b) b.addEventListener('click', () => startSyncFlow());
 }
 
 function bindGlobal() {
@@ -97,6 +217,29 @@ function bindGlobal() {
   $('#lb-prev').addEventListener('click', () => stepLightbox(-1));
   $('#lb-next').addEventListener('click', () => stepLightbox(1));
   $('#lb-fav').addEventListener('click', toggleFav);
+  $('#lb-save').addEventListener('click', () => { const img = state.lbList[state.lbIdx]; if (img) saveImageFile(img.file, img.md5); });
+  const view = $('#view');
+  view.addEventListener('scroll', () => {
+    const atBottom = view.scrollTop + view.clientHeight >= view.scrollHeight - 80;
+    if (!state._programmaticScroll) state._stickBottom = atBottom;
+    updateJumpBtn();
+  });
+  view.addEventListener('load', () => { if (state._stickBottom) view.scrollTop = view.scrollHeight; updateJumpBtn(); }, true);
+  $('#jump-bottom').addEventListener('click', () => { state._stickBottom = true; view.scrollTo({ top: view.scrollHeight, behavior: 'smooth' }); updateJumpBtn(); });
+  view.addEventListener('click', (e) => {
+    const a = e.target.closest ? e.target.closest('a.ext-link') : null;
+    if (!a) return;
+    e.preventDefault();
+    const u = a.getAttribute('href');
+    if (window.QQVaultBridge && window.QQVaultBridge.openExternal) window.QQVaultBridge.openExternal(u);
+    else { try { window.open(u, '_blank', 'noopener'); } catch (err) {} }
+  });
+  let lbTX = 0, lbTY = 0, lbMoved = false;
+  const lb = $('#lightbox');
+  lb.addEventListener('touchstart', (e) => { const t = e.changedTouches[0]; lbTX = t.clientX; lbTY = t.clientY; lbMoved = false; }, { passive: true });
+  lb.addEventListener('touchmove', (e) => { const t = e.changedTouches[0]; if (Math.abs(t.clientX - lbTX) > 12 || Math.abs(t.clientY - lbTY) > 12) lbMoved = true; }, { passive: true });
+  lb.addEventListener('touchend', (e) => { if (!lbMoved) return; const t = e.changedTouches[0]; const dx = t.clientX - lbTX, dy = t.clientY - lbTY; if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) stepLightbox(dx < 0 ? 1 : -1); }, { passive: true });
+  attachLongPress($('#lb-img'), () => { const im = state.lbList[state.lbIdx]; return im ? { md5: im.md5, file: im.file } : null; });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (!$('#lightbox').classList.contains('hidden')) closeLightbox(); else closeSheet(); }
     if (e.key === 'ArrowLeft') stepLightbox(-1);
@@ -109,11 +252,12 @@ function updateViewToggle() {
   document.body.dataset.view = state.view;
 }
 function setView(v) {
-  state.view = v; updateViewToggle();
+  state.view = v; state._stickBottom = false; updateViewToggle();
   LS.set('ui', { view: v, groups: state.lastGid });
   saveSettings({ view: v });
   $('#view').scrollTop = 0;
   render();
+  requestAnimationFrame(updateJumpBtn);
 }
 
 /* ---------------- data ---------------- */
@@ -166,7 +310,7 @@ function collectImages() {
   const out = [];
   const walk = (segs, senderName, ts, msgId) => {
     for (const s of segs || []) {
-      if (s.k === 'image') out.push({ md5: s.md5, file: s.file, status: s.status, sender: senderName, ts, msgId, caption: `${senderName} · ${fmtDateTime(ts)}` });
+      if (s.k === 'image') out.push({ md5: s.md5, file: s.file, name: s.name, status: s.status, sender: senderName, ts, msgId, caption: `${senderName} · ${fmtDateTime(ts)}` });
       if (s.k === 'forward') for (const it of s.items || []) walk(it.segments, it.sender && it.sender.name ? it.sender.name : (state.members[String(it.sender && it.sender.uin)] || {}).name || 'QQ用户', it.ts, it.id);
     }
   };
@@ -176,19 +320,20 @@ function collectImages() {
 
 /* ---------------- chat render ---------------- */
 function linkify(text) {
-  return esc(text).replace(/(https?:\/\/[^\s<]+)/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`).replace(/\n/g, '<br>');
+  return esc(text).replace(/(https?:\/\/[^\s<]+)/g, (u) => `<a class="ext-link" href="${u}">${u}</a>`).replace(/\n/g, '<br>');
 }
 
 function segHtml(s, msg) {
   switch (s.k) {
     case 'text': return `<div class="seg text">${linkify(s.text || '')}</div>`;
     case 'image': {
+      if (s.status === 'deleted') return `<div class="img-missing">${s.permanent ? '已永久删除（不再同步）' : '已删除（下次同步可能恢复）'}</div>`;
       if (s.status === 'ok' && s.file) {
         return `<span class="seg-img-wrap" data-img="${escAttr(s.md5 || '')}" data-file="${escAttr(s.file)}" data-ts="${msg && msg.ts || 0}">
           <img class="seg-img" loading="lazy" src="${escAttr(mediaUrl(s.file))}" alt="图片" onerror="this.parentElement.classList.add('broken');this.remove()">
           ${['raw','img','thumb'].includes(s.quality) ? `<span class="q">${esc(s.quality)}</span>` : ''}</span>`;
       }
-      return `<div class="img-missing">图片已过期 / 未缓存</div>`;
+      return `<div class="img-missing">图片未缓存<small>先在 QQ 里点开加载一次再同步；也可能已过期</small></div>`;
     }
     case 'forward': {
       const preview = (s.preview || []).slice(0, 4).map((t) => `<div>${esc(t)}</div>`).join('') || `<div>${esc(s.summary || '查看聊天记录')}</div>`;
@@ -251,19 +396,24 @@ function renderChat() {
   html += '</div>';
   view.innerHTML = html;
   bindChatEvents(view);
+  requestAnimationFrame(updateJumpBtn);
   // scroll to bottom on first load
-  if (!state._scrolledGid || state._scrolledGid !== state.gid) { state._scrolledGid = state.gid; requestAnimationFrame(() => { view.scrollTop = view.scrollHeight; }); }
+  if (!state._scrolledGid || state._scrolledGid !== state.gid) { state._scrolledGid = state.gid; state._stickBottom = true; requestAnimationFrame(() => { view.scrollTop = view.scrollHeight; updateJumpBtn(); }); }
 }
 
 function bindChatEvents(root) {
-  $$('.seg-img-wrap', root).forEach((el) => el.addEventListener('click', () => {
-    const file = el.dataset.file;
-    const fwd = el.closest('.fwd-body');
-    const list = fwd ? imagesFromNode(fwd) : state.images.map((i) => ({ file: i.file, caption: i.caption, md5: i.md5 }));
-    let idx = list.findIndex((x) => x.file === file);
-    if (idx < 0) { list.push({ file, caption: '' }); idx = list.length - 1; }
-    openLightbox(list, idx);
-  }));
+  $$('.seg-img-wrap', root).forEach((el) => {
+    attachLongPress(el, () => ({ md5: el.dataset.img, file: el.dataset.file }));
+    el.addEventListener('click', () => {
+      if (lpSuppressed()) return;
+      const file = el.dataset.file;
+      const fwd = el.closest('.fwd-body');
+      const list = fwd ? imagesFromNode(fwd) : state.images.map((i) => ({ file: i.file, caption: i.caption, md5: i.md5 }));
+      let idx = list.findIndex((x) => x.file === file);
+      if (idx < 0) { list.push({ file, caption: '', md5: el.dataset.img }); idx = list.length - 1; }
+      openLightbox(list, idx);
+    });
+  });
   $$('.fwd-card', root).forEach((el) => el.addEventListener('click', () => {
     const fwd = el.closest('.msg');
     const msgId = fwd && fwd.dataset.mid;
@@ -307,12 +457,16 @@ function openForward(seg, msg) {
   html += '</div>';
   openSheet('聊天记录', html, 'fwd-sheet');
   const body = $('#sheet-body');
-  $$('.seg-img-wrap', body).forEach((el) => el.addEventListener('click', () => {
-    const file = el.dataset.file;
-    let idx = images.findIndex((x) => x.file === file);
-    if (idx < 0) { images.push({ file, caption: '' }); idx = images.length - 1; }
-    openLightbox(images, idx);
-  }));
+  $$('.seg-img-wrap', body).forEach((el) => {
+    attachLongPress(el, () => ({ md5: el.dataset.img, file: el.dataset.file }));
+    el.addEventListener('click', () => {
+      if (lpSuppressed()) return;
+      const file = el.dataset.file;
+      let idx = images.findIndex((x) => x.file === file);
+      if (idx < 0) { images.push({ file, caption: '', md5: el.dataset.img }); idx = images.length - 1; }
+      openLightbox(images, idx);
+    });
+  });
   $$('.fwd-card', body).forEach((el) => el.addEventListener('click', () => {
     // nested forward: find segment with matching resid
     const resid = el.dataset.fwd;
@@ -340,46 +494,61 @@ function updateLbFav() {
   b.textContent = img && isFav(img) ? '★ 已收藏' : '☆ 收藏';
 }
 
+function groupImages(list) {
+  const map = new Map();
+  for (const img of list) { const k = img.md5 || img.file; if (!map.has(k)) map.set(k, []); map.get(k).push(img); }
+  return Array.from(map.values());
+}
+
 function renderGallery() {
   const view = $('#view');
   const cats = {};
   for (const img of state.images) { const k = img.sender; cats[k] = (cats[k] || 0) + 1; }
   const favs = favSet();
-  let imgs = state.images.filter((i) => {
+  const flat = state.images.filter((i) => {
     if (state.gallerySender !== 'all' && i.sender !== state.gallerySender) return false;
     if (state.galleryFavOnly && !favs.has(favKey(i))) return false;
     return true;
   });
+  const groups = groupImages(flat);
   const chips = [`<button class="chip ${state.gallerySender === 'all' ? 'active' : ''}" data-sender="all">全部 ${state.images.length}</button>`]
     .concat(Object.keys(cats).map((s) => `<button class="chip ${state.gallerySender === s ? 'active' : ''}" data-sender="${escAttr(s)}">${esc(s || '其他')} ${cats[s]}</button>`))
     .concat(`<button class="chip ${state.galleryFavOnly ? 'active' : ''}" data-favonly="1">★ 收藏</button>`);
-  let html = `<div class="gallery"><div class="gal-head"><span class="gal-title">共 ${imgs.length} 张</span>${chips.join('')}</div><div class="gal-grid">`;
-  imgs.forEach((img, i) => {
-    html += `<button class="gal-cell" data-idx="${i}"><img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt="" onerror="this.remove();this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;missing-txt&quot;>加载失败</span>')">
-      ${favs.has(favKey(img)) ? '<span class="fav-mark">★</span>' : ''}<span class="date-tag">${esc(fmtDate(img.ts).slice(5))}</span></button>`;
+  let html = `<div class="gallery"><div class="gal-head"><span class="gal-title">共 ${groups.length} 组 · ${flat.length} 张</span>${chips.join('')}</div><div class="gal-grid">`;
+  groups.forEach((g, i) => {
+    const img = g[0]; const count = g.length;
+    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}"><img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt="" onerror="this.remove();this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;missing-txt&quot;>加载失败</span>')">
+      ${favs.has(favKey(img)) ? '<span class="fav-mark">★</span>' : ''}<span class="date-tag">${esc(fmtDate(img.ts).slice(5))}</span>${count > 1 ? `<span class="stack-badge">${count}</span>` : ''}</button>`;
   });
   html += '</div></div>';
-  if (!imgs.length) html = `<div class="empty">没有可显示的图片</div>`;
+  if (!groups.length) html = `<div class="empty">没有可显示的图片</div>`;
   view.innerHTML = html;
   $$('.chip', view).forEach((c) => c.addEventListener('click', () => {
     if (c.dataset.sender != null) { state.gallerySender = c.dataset.sender; state.galleryFavOnly = false; }
     else if (c.dataset.favonly) { state.galleryFavOnly = !state.galleryFavOnly; if (state.galleryFavOnly) state.gallerySender = 'all'; }
     renderGallery();
   }));
-  $$('.gal-cell', view).forEach((cell) => cell.addEventListener('click', () => openLightbox(imgs, parseInt(cell.dataset.idx, 10))));
+  const lbList = groups.map((g) => ({ file: g[0].file, md5: g[0].md5, caption: g[0].caption + (g.length > 1 ? ` · 重复 ${g.length} 次` : ''), ts: g[0].ts }));
+  $$('.gal-cell', view).forEach((cell) => {
+    const i = parseInt(cell.dataset.idx, 10);
+    attachLongPress(cell, () => ({ md5: cell.dataset.md5, file: cell.dataset.file }));
+    cell.addEventListener('click', () => { if (lpSuppressed()) return; openLightbox(lbList, i); });
+  });
+  requestAnimationFrame(updateJumpBtn);
 }
 
 /* ---------------- lightbox ---------------- */
 function openLightbox(list, idx) {
   state.lbList = list; state.lbIdx = idx || 0;
-  const lb = $('#lightbox'); lb.classList.remove('hidden');
+  const lb = $('#lightbox'); const wasHidden = lb.classList.contains('hidden');
+  lb.classList.remove('hidden');
   showLb();
+  if (wasHidden) overlayPush();
 }
 function showLb() {
   const img = state.lbList[state.lbIdx]; if (!img) return;
   $('#lb-img').src = mediaUrl(img.file);
   $('#lb-caption').textContent = img.caption || '';
-  $('#lb-open').href = mediaUrl(img.file);
   updateLbFav();
   $('#lb-prev').style.display = state.lbList.length > 1 ? '' : 'none';
   $('#lb-next').style.display = state.lbList.length > 1 ? '' : 'none';
@@ -388,16 +557,18 @@ function stepLightbox(d) {
   if ($('#lightbox').classList.contains('hidden') || !state.lbList.length) return;
   state.lbIdx = (state.lbIdx + d + state.lbList.length) % state.lbList.length; showLb();
 }
-function closeLightbox() { $('#lightbox').classList.add('hidden'); $('#lb-img').src = ''; }
+function closeLightbox() { overlayClose(); }
 
 /* ---------------- sheets ---------------- */
 function openSheet(title, html, cls) {
   $('#sheet-title').textContent = title;
   $('#sheet-body').innerHTML = html;
   $('#sheet-body').className = 'sheet-body' + (cls ? ' ' + cls : '');
+  const wasHidden = $('#sheet').classList.contains('hidden');
   $('#sheet').classList.remove('hidden');
+  if (wasHidden) overlayPush();
 }
-function closeSheet() { $('#sheet').classList.add('hidden'); }
+function closeSheet() { overlayClose(); }
 
 let FWD_LIST = [];
 function openProfileSheet() {
@@ -440,11 +611,14 @@ function openSettings() {
   let html = `
   <div class="set-group"><h4>同步</h4>
     <div class="set-row"><div><div>立即同步</div><div class="desc" id="sync-status">${esc(sync)}</div></div><button class="btn" id="sync-btn" ${state.syncing ? 'disabled' : ''}>同步</button></div>
+    <div class="set-row"><div><div>选择要读取的群</div><div class="desc">首次同步会先询问；这里可重新选择</div></div><button class="btn secondary" id="pick-groups">选群</button></div>
     <div class="set-row"><div><div>自动同步</div><div class="desc">按下面间隔在后台更新</div></div><div class="switch ${s.autoSync ? 'on' : ''}" data-toggle="autoSync"></div></div>
     <div class="set-row"><div><div>自动同步间隔</div></div><select id="sync-interval">
       ${[15, 30, 60, 180, 360].map((n) => `<option value="${n}" ${Number(s.autoSyncIntervalMin || 30) === n ? 'selected' : ''}>${n >= 60 ? (n / 60) + ' 小时' : n + ' 分钟'}</option>`).join('')}
     </select></div>
     <div class="set-row"><div><div>同步撤回</div><div class="desc">源库里消失的消息在本机标记为“已撤回”；关闭则保留</div></div><div class="switch ${s.syncRetractions ? 'on' : ''}" data-toggle="syncRetractions"></div></div>
+    <div class="set-row"><div><div>实验性：跨账号同群补齐</div><div class="desc">同群号不同账号之间自动合并缺失消息，并从其他账号归档补齐图片</div></div><div class="switch ${s.experimentalCrossSync !== false ? 'on' : ''}" data-toggle="experimentalCrossSync"></div></div>
+    <div class="set-row"><div><div>实验性：反向补 QQ 缓存</div><div class="desc">把归档图片写回 QQ 缓存目录（只补缺失、不删）；QQ 可能不认，默认关</div></div><div class="switch ${s.experimentalReverseCache ? 'on' : ''}" data-toggle="experimentalReverseCache"></div></div>
     <div class="log hidden" id="sync-log"></div>
   </div>
   <div class="set-group"><h4>外观主题</h4>
@@ -461,7 +635,8 @@ function openSettings() {
   </div>`;
   openSheet('设置', html);
   const body = $('#sheet-body');
-  $('#sync-btn', body).addEventListener('click', doSync);
+  $('#sync-btn', body).addEventListener('click', () => startSyncFlow());
+  $('#pick-groups', body).addEventListener('click', () => startSyncFlow(true));
   $$('[data-toggle]', body).forEach((el) => el.addEventListener('click', () => {
     const key = el.dataset.toggle; el.classList.toggle('on'); saveSettings({ [key]: el.classList.contains('on') });
   }));

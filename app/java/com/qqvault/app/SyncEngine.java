@@ -163,23 +163,41 @@ final class SyncEngine {
         }
     }
 
-    private static void syncInternal(Context ctx) throws Exception {
+    static final class Snap {
+        File filesDir, sync, scripts, plainDir;
+        Identity id;
+        QqParser.Result res;
+    }
+
+    static JSONObject ensureSettings(Context ctx) throws Exception {
+        JSONObject settings = readJson(settingsFile(ctx));
+        if (settings == null) {
+            settings = new JSONObject();
+            settings.put("theme", "qq"); settings.put("view", "chat");
+            settings.put("autoSync", false); settings.put("autoSyncIntervalMin", 30);
+            settings.put("syncRetractions", false);
+            settings.put("experimentalCrossSync", true);
+            settings.put("experimentalReverseCache", false);
+            writeText(settingsFile(ctx), settings.toString());
+        }
+        return settings;
+    }
+
+    static JSONObject ensureProfiles(Context ctx) throws Exception {
+        JSONObject profiles = readJson(profilesFile(ctx));
+        if (profiles == null) { profiles = new JSONObject(); profiles.put("schema", 1); profiles.put("active", ""); profiles.put("profiles", new JSONArray()); writeText(profilesFile(ctx), profiles.toString()); }
+        return profiles;
+    }
+
+    private static Snap prepare(Context ctx, JSONObject settings) throws Exception {
         File filesDir = ctx.getFilesDir();
         File vault = vault(ctx);
         vault.mkdirs();
         File sync = new File(filesDir, "sync");
         File scripts = new File(filesDir, "scripts");
         scripts.mkdirs();
-        // wipe old staging
         deleteTree(sync);
         sync.mkdirs();
-
-        // settings + profiles defaults
-        JSONObject settings = readJson(settingsFile(ctx));
-        if (settings == null) { settings = new JSONObject(); settings.put("theme", "qq"); settings.put("view", "chat"); settings.put("autoSync", false); settings.put("autoSyncIntervalMin", 30); settings.put("syncRetractions", false); writeText(settingsFile(ctx), settings.toString()); }
-        JSONObject profiles = readJson(profilesFile(ctx));
-        if (profiles == null) { profiles = new JSONObject(); profiles.put("schema", 1); profiles.put("active", ""); profiles.put("profiles", new JSONArray()); writeText(profilesFile(ctx), profiles.toString()); }
-
         int appUid = Process.myUid();
         phase = "读取 QQ 数据库（root 只读）";
         log("开始同步");
@@ -219,6 +237,49 @@ final class SyncEngine {
         phase = "解析消息与转发";
         QqParser.Result res = QqParser.parse(plainDir, id.uin, id.uid);
         log("解析完成: " + res.groups.length() + " 个群, " + res.media.size() + " 个媒体引用");
+        Snap snap = new Snap();
+        snap.filesDir = filesDir; snap.sync = sync; snap.scripts = scripts; snap.plainDir = plainDir; snap.id = id; snap.res = res;
+        return snap;
+    }
+
+    static JSONObject discoverGroups(Context ctx) throws Exception {
+        if (!RUNNING.compareAndSet(false, true)) throw new RuntimeException("正在同步中，请稍候");
+        lastError = null; LOG.clear(); T0 = System.currentTimeMillis();
+        try {
+            JSONObject settings = ensureSettings(ctx);
+            Snap snap = prepare(ctx, settings);
+            JSONObject out = new JSONObject();
+            out.put("ok", true); out.put("uin", snap.id.uin);
+            out.put("groups", snap.res.groups);
+            JSONObject sg = settings.optJSONObject("selectedGroups");
+            if (sg != null && sg.optJSONArray(snap.id.uin) != null) out.put("selected", sg.optJSONArray(snap.id.uin));
+            deleteTree(snap.sync);
+            return out;
+        } catch (Throwable t) {
+            throw new RuntimeException(t.getMessage() == null ? t.toString() : t.getMessage());
+        } finally { phase = ""; T0 = 0; RUNNING.set(false); }
+    }
+
+    private static void syncInternal(Context ctx) throws Exception {
+        File vault = vault(ctx);
+        JSONObject settings = ensureSettings(ctx);
+        JSONObject profiles = ensureProfiles(ctx);
+        Snap snap = prepare(ctx, settings);
+        File filesDir = snap.filesDir, sync = snap.sync, scripts = snap.scripts;
+        Identity id = snap.id;
+        QqParser.Result res = snap.res;
+        int appUid = Process.myUid();
+
+        Set<String> selectedGroups = null;
+        JSONObject selObj = settings.optJSONObject("selectedGroups");
+        if (selObj != null) {
+            JSONArray sa = selObj.optJSONArray(id.uin);
+            if (sa != null && sa.length() > 0) { selectedGroups = new HashSet<>(); for (int i = 0; i < sa.length(); i++) selectedGroups.add(sa.optString(i)); }
+        }
+        Set<String> ignoredMedia = new HashSet<>();
+        JSONArray iga = settings.optJSONArray("ignoredMedia");
+        if (iga != null) for (int i = 0; i < iga.length(); i++) ignoredMedia.add(iga.optString(i));
+        log("已选群: " + (selectedGroups == null ? "全部" : selectedGroups.toString()) + ", 忽略媒体: " + ignoredMedia.size());
 
         // profile dirs
         File profDir = new File(vault, "profiles/" + id.uin);
@@ -241,6 +302,7 @@ final class SyncEngine {
         sb.append("      chown ").append(appUid).append(":").append(appUid).append(" \"$dest\" 2>/dev/null; chmod 644 \"$dest\"\n");
         sb.append("      echo \"$md5\t$q\t$p\" >> \"$DONE\"; return; fi\n  done\n}\n");
         for (QqParser.MediaRef r : res.media.values()) {
+            if (ignoredMedia.contains(r.md5)) continue;
             if (!r.video) {
                 String destName = r.md5 + "." + r.ext;
                 sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5)).append(" ");
@@ -297,6 +359,7 @@ final class SyncEngine {
         for (int i = 0; i < res.fullGroups.length(); i++) {
             JSONObject g = res.fullGroups.getJSONObject(i);
             String gid = g.getString("id");
+            if (selectedGroups != null && !selectedGroups.contains(gid)) continue;
             groupMap.put(gid, g);
             JSONArray mems = g.getJSONArray("members");
             for (int j = 0; j < mems.length(); j++) { String u = mems.getJSONObject(j).optString("uin", ""); if (!u.isEmpty()) uins.add(u); }
@@ -329,7 +392,7 @@ final class SyncEngine {
                         }
                         seen.add(mid);
                     } else {
-                        if (retract) mm.put("recalled", true);
+                        if (retract && !mm.optBoolean("cross", false)) mm.put("recalled", true);
                         merged.put(mm);
                     }
                 }
@@ -339,6 +402,10 @@ final class SyncEngine {
             }
             // apply media results
             QqParser.applyMedia(g.getJSONArray("messages"), mediaDir, quality);
+            if (settings.optBoolean("experimentalCrossSync", true)) {
+                try { crossSync(ctx, id.uin, g, mediaDir, ignoredMedia); } catch (Exception e) { log("交叉同步失败(不影响): " + e.getMessage()); }
+            }
+            markIgnored(g.getJSONArray("messages"), ignoredMedia);
             // sort messages by ts, seq, id
             JSONArray sorted = sortMessages(g.getJSONArray("messages"));
             g.put("messages", sorted);
@@ -351,6 +418,7 @@ final class SyncEngine {
         Set<String> doneG = new HashSet<>();
         for (int i = 0; i < summaries.length(); i++) {
             JSONObject s = summaries.getJSONObject(i); String gid = s.getString("id");
+            if (selectedGroups != null && !selectedGroups.contains(gid)) continue;
             JSONObject g = groupMap.get(gid);
             if (g != null) {
                 s.put("name", g.optString("name", s.optString("name")));
@@ -368,7 +436,7 @@ final class SyncEngine {
         }
         if (oldIndex != null) {
             JSONArray og = oldIndex.optJSONArray("groups");
-            if (og != null) for (int i = 0; i < og.length(); i++) { JSONObject s = og.getJSONObject(i); if (!doneG.contains(s.optString("id"))) outSummaries.put(s); }
+            if (og != null) for (int i = 0; i < og.length(); i++) { JSONObject s = og.getJSONObject(i); String oid = s.optString("id"); if (!doneG.contains(oid) && (selectedGroups == null || selectedGroups.contains(oid))) outSummaries.put(s); }
         }
         JSONObject index = new JSONObject();
         index.put("schema", 1); index.put("uin", id.uin); index.put("uid", id.uid);
@@ -408,11 +476,227 @@ final class SyncEngine {
             }
         } catch (Exception e) { log("头像下载失败(不影响): " + e.getMessage()); }
 
+        if (settings.optBoolean("experimentalReverseCache", false)) {
+            try { int n = reverseFillQQ(ctx, groupMap, id.uin, mediaDir); log("反向补 QQ 缓存: 写入 " + n + " 个"); } catch (Exception e) { log("反向补缓存失败: " + e.getMessage()); }
+        }
         settings.put("lastSyncAt", System.currentTimeMillis() / 1000);
         writeText(settingsFile(ctx), settings.toString());
         deleteTree(sync);
         phase = "";
         log("同步完成");
+    }
+
+
+    static void markIgnored(JSONArray messages, Set<String> ignored) throws Exception {
+        if (ignored == null || ignored.isEmpty()) return;
+        for (int i = 0; i < messages.length(); i++) {
+            markIgnoredSegs(messages.getJSONObject(i).optJSONArray("segments"), ignored);
+        }
+    }
+    static void markIgnoredSegs(JSONArray segs, Set<String> ignored) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            String k = s.optString("k");
+            if ("image".equals(k) || "video".equals(k)) {
+                String md5 = s.optString("md5", "");
+                if (!md5.isEmpty() && ignored.contains(md5)) {
+                    s.remove("file"); s.remove("thumb");
+                    s.put("status", "deleted"); s.put("permanent", true);
+                }
+            } else if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) markIgnoredSegs(items.getJSONObject(j).optJSONArray("segments"), ignored);
+            }
+        }
+    }
+
+    static File findMediaFile(File dir, String md5) {
+        File[] fs = dir.listFiles();
+        if (fs == null) return null;
+        for (File f : fs) { String n = f.getName(); if (n.equals(md5) || n.startsWith(md5 + ".")) return f; }
+        return null;
+    }
+
+    static void collectByMd5(JSONArray segs, Map<String, JSONObject> map) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            String k = s.optString("k");
+            if ("image".equals(k) || "video".equals(k)) {
+                String md5 = s.optString("md5", "");
+                if (!md5.isEmpty() && !"missing".equals(s.optString("status"))) map.putIfAbsent(md5, s);
+            } else if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) collectByMd5(items.getJSONObject(j).optJSONArray("segments"), map);
+            }
+        }
+    }
+    static void fillFromOther(JSONArray segs, Map<String, JSONObject> byMd5) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            String k = s.optString("k");
+            if ("image".equals(k) || "video".equals(k)) {
+                String md5 = s.optString("md5", "");
+                JSONObject o = byMd5.get(md5);
+                if (o != null) {
+                    if (s.optString("file", "").isEmpty() && o.has("file")) s.put("file", o.optString("file"));
+                    if (s.optString("thumb", "").isEmpty() && o.has("thumb")) s.put("thumb", o.optString("thumb"));
+                    if ("missing".equals(s.optString("status"))) s.put("status", o.optString("status", "missing"));
+                }
+            } else if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) fillFromOther(items.getJSONObject(j).optJSONArray("segments"), byMd5);
+            }
+        }
+    }
+
+    static Map<String, File> indexMedia(File dir) {
+        Map<String, File> m = new HashMap<>();
+        File[] fs = dir.listFiles();
+        if (fs != null) for (File f : fs) {
+            String n = f.getName();
+            int dot = n.indexOf('.');
+            String base = dot > 0 ? n.substring(0, dot) : n;
+            m.put(base, f);
+        }
+        return m;
+    }
+
+    static void ensureFiles(JSONArray segs, File mediaDir, Map<String, File> own, List<Map<String, File>> others, Set<String> ignored) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            String k = s.optString("k");
+            if ("image".equals(k) || "video".equals(k)) {
+                String md5 = s.optString("md5", "");
+                if (md5.isEmpty()) continue;
+                if (ignored != null && ignored.contains(md5)) { s.remove("file"); s.remove("thumb"); s.put("status", "deleted"); s.put("permanent", true); continue; }
+                if ("deleted".equals(s.optString("status"))) continue;
+                File cur = own.get(md5);
+                if (cur == null) {
+                    for (Map<String, File> om : others) {
+                        File of = om.get(md5);
+                        if (of != null) {
+                            File dst = new File(mediaDir, of.getName());
+                            try (InputStream in = new FileInputStream(of); FileOutputStream fo = new FileOutputStream(dst)) { byte[] b = new byte[32768]; int n; while ((n = in.read(b)) > 0) fo.write(b, 0, n); }
+                            own.put(md5, dst); cur = dst; break;
+                        }
+                    }
+                }
+                if (cur == null) {
+                    for (Map<String, File> om : others) {
+                        File of = om.get(md5 + "_thumb");
+                        if (of != null) { File dst = new File(mediaDir, of.getName()); try (InputStream in = new FileInputStream(of); FileOutputStream fo = new FileOutputStream(dst)) { byte[] b = new byte[32768]; int n; while ((n = in.read(b)) > 0) fo.write(b, 0, n); } own.put(md5 + "_thumb", dst); break; }
+                    }
+                }
+                if (cur != null) {
+                    s.put("status", "ok"); s.put("file", "media/" + cur.getName());
+                    File th = own.get(md5 + "_thumb");
+                    if (th != null) s.put("thumb", "media/" + th.getName());
+                } else if (!"deleted".equals(s.optString("status"))) {
+                    s.remove("file"); s.remove("thumb"); s.put("status", "missing");
+                }
+            } else if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) ensureFiles(items.getJSONObject(j).optJSONArray("segments"), mediaDir, own, others, ignored);
+            }
+        }
+    }
+
+    static void crossSync(Context ctx, String myUin, JSONObject g, File mediaDir, Set<String> ignored) throws Exception {
+        File vault = vault(ctx);
+        File[] pdirs = new File(vault, "profiles").listFiles();
+        if (pdirs == null) return;
+        String gid = g.getString("id");
+        List<JSONObject> otherGroups = new ArrayList<>();
+        List<Map<String, File>> otherIndexes = new ArrayList<>();
+        for (File pd : pdirs) {
+            if (!pd.isDirectory() || myUin.equals(pd.getName())) continue;
+            JSONObject og = readJson(new File(pd, "groups/" + gid + ".json"));
+            if (og == null) continue;
+            otherGroups.add(og);
+            otherIndexes.add(indexMedia(new File(pd, "media")));
+        }
+        if (otherGroups.isEmpty()) return;
+        JSONArray msgs = g.getJSONArray("messages");
+        Map<String, JSONObject> byId = new LinkedHashMap<>();
+        for (int i = 0; i < msgs.length(); i++) byId.put(msgs.getJSONObject(i).getString("id"), msgs.getJSONObject(i));
+        int added = 0;
+        for (JSONObject og : otherGroups) {
+            JSONArray omS = og.optJSONArray("members");
+            JSONArray myS = g.optJSONArray("members");
+            if (omS != null && myS != null) {
+                Set<String> have = new HashSet<>();
+                for (int i = 0; i < myS.length(); i++) have.add(myS.getJSONObject(i).optString("uin", ""));
+                for (int i = 0; i < omS.length(); i++) { JSONObject m = omS.getJSONObject(i); String u = m.optString("uin", ""); if (!u.isEmpty() && !have.contains(u)) { myS.put(m); have.add(u); } }
+            }
+            JSONArray om = og.optJSONArray("messages");
+            if (om != null) for (int i = 0; i < om.length(); i++) {
+                JSONObject m = om.getJSONObject(i);
+                String mid = m.optString("id", "");
+                if (mid.isEmpty()) continue;
+                JSONObject cur = byId.get(mid);
+                if (cur == null) { try { m.put("cross", true); } catch (Exception ignored2) {} msgs.put(m); byId.put(mid, m); added++; }
+                else {
+                    Map<String, JSONObject> byMd5 = new HashMap<>();
+                    collectByMd5(m.optJSONArray("segments"), byMd5);
+                    fillFromOther(cur.optJSONArray("segments"), byMd5);
+                }
+            }
+        }
+        Map<String, File> own = indexMedia(mediaDir);
+        for (int i = 0; i < msgs.length(); i++) ensureFiles(msgs.getJSONObject(i).optJSONArray("segments"), mediaDir, own, otherIndexes, ignored);
+        if (added > 0) log("交叉同步: 从其他账号补充 " + added + " 条消息");
+    }
+
+    static int reverseFillQQ(Context ctx, Map<String, JSONObject> groupMap, String uin, File mediaDir) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append("#!/system/bin/sh\n");
+        sb.append("M=/data/media/0/Android/data/com.tencent.mobileqq/Tencent/MobileQQ/chatpic\n");
+        sb.append("[ -d \"$M\" ] || exit 0\n");
+        sb.append("U=$(stat -c %u:%g \"$M\" 2>/dev/null)\n");
+        sb.append("add() { dest=\"$M/$1\"; src=\"$2\"; [ -s \"$dest\" ] && return; mkdir -p \"$(dirname \"$dest\")\"; cp -f \"$src\" \"$dest.tmp\" 2>/dev/null && mv -f \"$dest.tmp\" \"$dest\" && { [ -n \"$U\" ] && chown $U \"$dest\" 2>/dev/null; chmod 660 \"$dest\" 2>/dev/null; [ -n \"$3\" ] && touch -d @$3 \"$dest\" 2>/dev/null; echo ADD; } }\n");
+        int count = 0;
+        for (JSONObject g : groupMap.values()) {
+            JSONArray msgs = g.optJSONArray("messages");
+            if (msgs == null) continue;
+            for (int i = 0; i < msgs.length(); i++) count += reverseSegs(sb, msgs.getJSONObject(i).optJSONArray("segments"), msgs.getJSONObject(i).optLong("ts", 0), mediaDir);
+        }
+        sb.append("echo RF_DONE\n");
+        if (count == 0) return 0;
+        File script = new File(ctx.getFilesDir(), "scripts/reverse_cache.sh");
+        writeText(script, sb.toString());
+        String out = runRoot(script.getAbsolutePath(), ctx.getFilesDir());
+        int n = 0; for (String ln : out.split("\n")) if ("ADD".equals(ln.trim())) n++;
+        return n;
+    }
+    static int reverseSegs(StringBuilder sb, JSONArray segs, long ts, File mediaDir) throws Exception {
+        if (segs == null) return 0;
+        int n = 0;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            String k = s.optString("k");
+            if ("image".equals(k) && "ok".equals(s.optString("status"))) {
+                String md5 = s.optString("md5", ""); String file = s.optString("file", "");
+                if (!md5.isEmpty() && !file.isEmpty()) {
+                    File src = new File(mediaDir, file.substring(file.lastIndexOf('/') + 1));
+                    if (src.exists()) {
+                        String quality = s.optString("quality", "");
+                        String folder = "thumb".equals(quality) ? "chatthumb" : "img".equals(quality) ? "chatimg" : "chatraw";
+                        String fn = CacheName.cacheName(folder, md5.toUpperCase());
+                        String sub = fn.length() >= 3 ? fn.substring(fn.length() - 3) : fn;
+                        sb.append("add ").append(shEscape(folder + "/" + sub + "/" + fn)).append(" ").append(shEscape(src.getAbsolutePath())).append(" ").append(ts > 0 ? String.valueOf(ts) : "''").append("\n");
+                        n++;
+                    }
+                }
+            } else if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) { JSONObject it = items.getJSONObject(j); n += reverseSegs(sb, it.optJSONArray("segments"), it.optLong("ts", ts), mediaDir); }
+            }
+        }
+        return n;
     }
 
     static int countImages(JSONArray segs) throws Exception {

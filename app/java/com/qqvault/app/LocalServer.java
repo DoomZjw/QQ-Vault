@@ -153,6 +153,30 @@ final class LocalServer {
                 Thread t = new Thread(() -> SyncEngine.run(ctx), "qqv-sync"); t.setDaemon(true); t.start();
                 json(out, 200, "{\"started\":true}"); return;
             }
+            if ("/api/discover-groups".equals(path)) {
+                JSONObject o = new JSONObject();
+                try { o = SyncEngine.discoverGroups(ctx); }
+                catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                json(out, 200, o.toString()); return;
+            }
+            if ("/api/select-groups".equals(path)) {
+                JSONObject o = new JSONObject();
+                try {
+                    JSONObject data = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                    String uin = data.optString("uin", "");
+                    org.json.JSONArray gids = data.optJSONArray("gids");
+                    if (uin.isEmpty() || gids == null) { o.put("ok", false); o.put("error", "参数错误"); }
+                    else {
+                        JSONObject cur = SyncEngine.ensureSettings(ctx);
+                        JSONObject sg = cur.optJSONObject("selectedGroups");
+                        if (sg == null) { sg = new JSONObject(); cur.put("selectedGroups", sg); }
+                        sg.put(uin, gids);
+                        SyncEngine.writeText(SyncEngine.settingsFile(ctx), cur.toString());
+                        o.put("ok", true);
+                    }
+                } catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                json(out, 200, o.toString()); return;
+            }
 
             if (path.startsWith("/vault/")) {
                 String rel = path.substring("/vault/".length());

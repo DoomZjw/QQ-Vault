@@ -43,7 +43,17 @@ public final class MainActivity extends Activity {
         ws.setAllowFileAccess(false);
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        web.setWebViewClient(new WebViewClient());
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                Uri u = request.getUrl();
+                String h = u == null ? null : u.getHost();
+                if (h == null || (!"127.0.0.1".equals(h) && !"localhost".equals(h))) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
+                    return true;
+                }
+                return false;
+            }
+        });
         web.addJavascriptInterface(new Bridge(), "QQVaultBridge");
         try {
             server = new LocalServer(this);
@@ -83,6 +93,38 @@ public final class MainActivity extends Activity {
                 } catch (Exception e) { toast("无法打开保存对话框"); }
             });
         }
+        @JavascriptInterface public void saveImage(String uin, String file) {
+            runOnUiThread(() -> new Thread(() -> {
+                try {
+                    File src = new File(new File(SyncEngine.vault(MainActivity.this), "profiles/" + uin), file);
+                    String msg = MediaSaver.saveImage(MainActivity.this, src, src.getName());
+                    runOnUiThread(() -> toast(msg));
+                } catch (Exception e) { runOnUiThread(() -> toast("保存失败: " + e.getMessage())); }
+            }, "qqv-save").start());
+        }
+
+        @JavascriptInterface public void mediaAction(String uin, String gid, String md5, String file, String action) {
+            runOnUiThread(() -> new Thread(() -> {
+                try {
+                    if ("save".equals(action)) {
+                        File src = (file != null && !file.isEmpty()) ? new File(new File(SyncEngine.vault(MainActivity.this), "profiles/" + uin), file) : SyncEngine.findMediaFile(new File(SyncEngine.vault(MainActivity.this), "profiles/" + uin + "/media"), md5);
+                        String msg = MediaSaver.saveImage(MainActivity.this, src, src == null ? null : src.getName());
+                        runOnUiThread(() -> toast(msg));
+                    } else if ("delete".equals(action) || "purge".equals(action)) {
+                        ArchiveOps.deleteMedia(MainActivity.this, uin, gid, md5, "purge".equals(action));
+                        runOnUiThread(() -> {
+                            toast("purge".equals(action) ? "已永久删除，之后同步不再同步这张图" : "已从本机归档删除（下次同步可能恢复）");
+                            if (web != null) web.evaluateJavascript("window.qqvaultReload && window.qqvaultReload()", null);
+                        });
+                    }
+                } catch (Exception e) { runOnUiThread(() -> toast("操作失败: " + e.getMessage())); }
+            }, "qqv-action").start());
+        }
+
+        @JavascriptInterface public void openExternal(String url) {
+            runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { toast("无法打开链接"); } });
+        }
+
         @JavascriptInterface public void importArchive() {
             runOnUiThread(() -> {
                 try {
