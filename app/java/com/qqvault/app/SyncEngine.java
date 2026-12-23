@@ -78,6 +78,24 @@ final class SyncEngine {
 
     static String shEscape(String s) { return "'" + s.replace("'", "'\\''") + "'"; }
 
+    /** Run a shell script as root; tries common su locations if the first is missing. */
+    static String runRoot(String scriptPath, File workDir) {
+        String cmd = "sh " + shEscape(scriptPath);
+        String[] cands = {"su", "/system/bin/su", "/system/xbin/su", "/data/adb/ksu/bin/su", "/data/adb/magisk/su"};
+        Exception last = null;
+        for (String c : cands) {
+            try {
+                return exec(new String[]{c, "-c", cmd}, workDir);
+            } catch (java.io.IOException e) {
+                last = e;
+            } catch (Exception e) {
+                throw new RuntimeException(e.getMessage() == null ? e.toString() : e.getMessage());
+            }
+        }
+        throw new RuntimeException("找不到 su（请在 root 管理器里授权）: " + last);
+    }
+
+
     static final class Identity { String uin, uid, ntDirName, ntDirPath; }
 
     static Identity findIdentity(File syncDir) throws Exception {
@@ -152,7 +170,7 @@ final class SyncEngine {
                 + "restorecon -R \"$OUT\" 2>/dev/null || true\n"
                 + "echo COPY_OK\n";
         writeText(sh1, s1);
-        String out = exec(new String[]{"su", "-c", "sh " + shEscape(sh1.getAbsolutePath())}, filesDir);
+        String out = runRoot(sh1.getAbsolutePath(), filesDir);
         log("数据库已复制: " + (out.contains("COPY_OK") ? "OK" : out.trim()));
         if (!out.contains("COPY_OK")) throw new RuntimeException("root 复制失败: " + out.trim());
 
@@ -221,7 +239,7 @@ final class SyncEngine {
         sb.append("restorecon -R \"$V/media\" 2>/dev/null || true\n");
         sb.append("echo MEDIA_DONE\n");
         writeText(sh2, sb.toString());
-        String out2 = exec(new String[]{"su", "-c", "sh " + shEscape(sh2.getAbsolutePath())}, filesDir);
+        String out2 = runRoot(sh2.getAbsolutePath(), filesDir);
         log("媒体归档: " + (out2.contains("MEDIA_DONE") ? "OK" : out2.trim()));
 
         // quality map

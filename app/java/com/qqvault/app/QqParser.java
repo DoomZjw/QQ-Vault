@@ -118,7 +118,10 @@ final class QqParser {
                     String resid = ProtoReader.str(m, 47904, "");
                     if (resid.isEmpty()) resid = detail.optString("resid", detail.optString("uniseq", ""));
                     seg.put("resid", resid);
-                    seg.put("title", meta.optString("desc", meta.optString("prompt", "[聊天记录]")));
+                    String title = meta.optString("desc", "");
+                    if (title.isEmpty()) title = meta.optString("prompt", "");
+                    if (title.isEmpty()) title = "[聊天记录]";
+                    seg.put("title", title);
                     seg.put("preview", news);
                     seg.put("source", detail.optString("source", ""));
                     seg.put("summary", detail.optString("summary", ""));
