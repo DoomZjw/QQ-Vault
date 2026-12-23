@@ -38,6 +38,7 @@
 2. 右上角 ⚙ → 同步 → 点「同步」。首次会弹 root 授权，请允许（可记住）。
 3. 等同步完成后即可浏览群聊；顶部「图墙 / 聊天」切换视图，顶部账号与群头像可切换。
 4. 设置里可开自动同步、调整间隔、切换主题、导出/导入归档。
+5. 调试：同步日志写在 App 私有目录 `files/vault/last-sync.log`（带各阶段耗时）；`am start -n com.qqvault.app/.MainActivity --ez sync true` 可在启动时直接触发一次同步。若 QQ 媒体目录读不到，媒体脚本会依次尝试 `/data/media/0/Android/data/com.tencent.mobileqq/...`（应用挂载命名空间下通常只有这个路径可见）和 `/sdcard/Android/data/...` 两个路径。
 
 ## 目录
 
