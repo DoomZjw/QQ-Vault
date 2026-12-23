@@ -61,6 +61,15 @@ final class ArchiveOps {
             } else if ("forward".equals(k)) {
                 JSONArray items = s.optJSONArray("items");
                 if (items != null) for (int j = 0; j < items.length(); j++) walkDelete(items.getJSONObject(j).optJSONArray("segments"), md5, permanent);
+                JSONArray inf = s.optJSONArray("inferred");
+                if (inf != null) for (int j = 0; j < inf.length(); j++) {
+                    JSONObject in = inf.getJSONObject(j);
+                    if (md5.equals(in.optString("md5"))) {
+                        in.remove("file");
+                        in.put("status", "deleted");
+                        in.put("permanent", permanent);
+                    }
+                }
             }
         }
     }

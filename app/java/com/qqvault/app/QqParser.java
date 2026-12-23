@@ -133,20 +133,27 @@ final class QqParser {
                     }
                 } else {
                     String xml = ProtoReader.str(m, 48602, "");
-                    String title = "", brief = "";
-                    java.util.regex.Matcher t = java.util.regex.Pattern.compile("<title>(.*?)</title>", java.util.regex.Pattern.DOTALL).matcher(xml);
-                    if (t.find()) title = t.group(1);
+                    String brief = "";
                     java.util.regex.Matcher b = java.util.regex.Pattern.compile("brief=\"([^\"]*)\"").matcher(xml);
                     if (b.find()) brief = b.group(1);
                     brief = brief.replace("&quot;", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+                    java.util.List<String> titles = new java.util.ArrayList<>();
+                    java.util.regex.Matcher t = java.util.regex.Pattern.compile("<title[^>]*>(.*?)</title>", java.util.regex.Pattern.DOTALL).matcher(xml);
+                    while (t.find()) {
+                        String tx = t.group(1).replace("&quot;", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'");
+                        if (!tx.trim().isEmpty()) titles.add(tx.trim());
+                    }
+                    String title = titles.isEmpty() ? "" : titles.get(0);
+                    JSONArray pv = new JSONArray();
+                    for (int i = 1; i < titles.size(); i++) pv.put(titles.get(i));
+                    if (pv.length() == 0 && !brief.isEmpty()) pv.put(brief);
                     seg.put("resid", ProtoReader.str(m, 48601, ""));
                     seg.put("title", title.isEmpty() ? "[旧版合并转发]" : title);
-                    JSONArray pv = new JSONArray(); if (!brief.isEmpty()) pv.put(brief);
                     seg.put("preview", pv);
                     seg.put("source", "");
                     seg.put("summary", brief);
                     seg.put("items", new JSONArray());
-                    seg.put("status", brief.isEmpty() && title.isEmpty() ? "missing" : "preview-only");
+                    seg.put("status", pv.length() == 0 && title.isEmpty() ? "missing" : "preview-only");
                 }
             } else if (ct == 7) {
                 seg.put("k", "reply");

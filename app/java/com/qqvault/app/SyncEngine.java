@@ -355,6 +355,9 @@ final class SyncEngine {
         phase = "写入归档";
         JSONArray summaries = res.groups;
         Map<String, JSONObject> groupMap = new LinkedHashMap<>();
+        List<CacheFile> chatImgCache = null;
+        Set<String> refChatImg = null;
+        Set<String> usedInferredCache = new HashSet<>();
         // QqParser keeps full groups in res.fullGroups
         for (int i = 0; i < res.fullGroups.length(); i++) {
             JSONObject g = res.fullGroups.getJSONObject(i);
@@ -388,6 +391,7 @@ final class SyncEngine {
                             merged.put(mm);
                         } else {
                             if (retract) nu.remove("recalled");
+                            mergeInferred(oseg, nseg);
                             merged.put(nu);
                         }
                         seen.add(mid);
@@ -406,6 +410,16 @@ final class SyncEngine {
                 try { crossSync(ctx, id.uin, g, mediaDir, ignoredMedia); } catch (Exception e) { log("交叉同步失败(不影响): " + e.getMessage()); }
             }
             markIgnored(g.getJSONArray("messages"), ignoredMedia);
+            try {
+                List<NestedTarget> targets = collectNestedTargets(g);
+                if (!targets.isEmpty()) {
+                    if (chatImgCache == null) {
+                        chatImgCache = listChatImgCache(ctx, appUid, filesDir);
+                        refChatImg = referencedChatImgNames(ctx, res);
+                    }
+                    inferNestedImages(ctx, targets, g, mediaDir, appUid, filesDir, chatImgCache, refChatImg, usedInferredCache, ignoredMedia);
+                }
+            } catch (Exception e) { log("嵌套图片推断失败(不影响): " + e.getMessage()); }
             // sort messages by ts, seq, id
             JSONArray sorted = sortMessages(g.getJSONArray("messages"));
             g.put("messages", sorted);
@@ -598,6 +612,27 @@ final class SyncEngine {
             } else if ("forward".equals(k)) {
                 JSONArray items = s.optJSONArray("items");
                 if (items != null) for (int j = 0; j < items.length(); j++) ensureFiles(items.getJSONObject(j).optJSONArray("segments"), mediaDir, own, others, ignored);
+                JSONArray inf = s.optJSONArray("inferred");
+                if (inf != null) for (int j = 0; j < inf.length(); j++) {
+                    JSONObject in = inf.getJSONObject(j);
+                    if ("deleted".equals(in.optString("status"))) continue;
+                    String md5 = in.optString("md5", "");
+                    if (md5.isEmpty()) continue;
+                    if (ignored != null && ignored.contains(md5)) { in.remove("file"); in.put("status", "deleted"); in.put("permanent", true); continue; }
+                    File cur = own.get(md5);
+                    if (cur == null) {
+                        for (Map<String, File> om : others) {
+                            File of = om.get(md5);
+                            if (of != null) {
+                                File dst = new File(mediaDir, of.getName());
+                                try (InputStream inS = new FileInputStream(of); FileOutputStream fo = new FileOutputStream(dst)) { byte[] b = new byte[32768]; int n; while ((n = inS.read(b)) > 0) fo.write(b, 0, n); }
+                                own.put(md5, dst); cur = dst; break;
+                            }
+                        }
+                    }
+                    if (cur != null) { in.put("status", "ok"); in.put("file", "media/" + cur.getName()); }
+                    else if (!"deleted".equals(in.optString("status"))) { in.remove("file"); in.put("status", "missing"); }
+                }
             }
         }
     }
@@ -775,6 +810,214 @@ final class SyncEngine {
             if (idx != null && idxChanged) writeText(idxF, idx.toString());
         }
         return n;
+    }
+
+    static final class CacheFile { long mtime; long size; String path; String name; }
+    static final class NestedTarget { JSONObject seg; long ts; int expected; }
+
+    static List<NestedTarget> collectNestedTargets(JSONObject g) throws Exception {
+        List<NestedTarget> out = new ArrayList<>();
+        JSONArray msgs = g.optJSONArray("messages");
+        if (msgs == null) return out;
+        for (int i = 0; i < msgs.length(); i++) {
+            JSONObject m = msgs.getJSONObject(i);
+            findNested(m.optJSONArray("segments"), m.optLong("ts", 0), out, false);
+        }
+        return out;
+    }
+
+    static void findNested(JSONArray segs, long ts, List<NestedTarget> out, boolean inside) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            if (!"forward".equals(s.optString("k"))) continue;
+            JSONArray items = s.optJSONArray("items");
+            if (items == null || items.length() == 0) {
+                if (inside) {
+                    int c = countPreviewImages(s.optJSONArray("preview"));
+                    if (c > 0) { NestedTarget t = new NestedTarget(); t.seg = s; t.ts = ts; t.expected = c; out.add(t); }
+                }
+            } else {
+                for (int j = 0; j < items.length(); j++) {
+                    JSONObject it = items.getJSONObject(j);
+                    findNested(it.optJSONArray("segments"), it.optLong("ts", ts), out, true);
+                }
+            }
+        }
+    }
+
+    static int countPreviewImages(JSONArray preview) throws Exception {
+        if (preview == null) return 0;
+        int n = 0;
+        for (int i = 0; i < preview.length(); i++) {
+            String t = preview.optString(i, "");
+            int idx = 0;
+            while ((idx = t.indexOf("[图片]", idx)) >= 0) { n++; idx += 4; }
+        }
+        return n;
+    }
+
+    static List<CacheFile> listChatImgCache(Context ctx, int appUid, File filesDir) throws Exception {
+        List<CacheFile> out = new ArrayList<>();
+        File script = new File(filesDir, "scripts/list_chatimg.sh");
+        String sh = "#!/system/bin/sh\n"
+                + "M=/data/media/0/Android/data/com.tencent.mobileqq/Tencent/MobileQQ/chatpic/chatimg\n"
+                + "[ -d \"$M\" ] || { echo LIST_EMPTY; exit 0; }\n"
+                + "find \"$M\" -type f -exec stat -c '%Y|%s|%n' {} + 2>/dev/null\n"
+                + "echo LIST_DONE\n";
+        writeText(script, sh);
+        String outS = runRoot(script.getAbsolutePath(), filesDir);
+        for (String line : outS.split("\n")) {
+            line = line.trim();
+            int a = line.indexOf('|'); int b = line.indexOf('|', a + 1);
+            if (a <= 0 || b <= a) continue;
+            try {
+                CacheFile cf = new CacheFile();
+                cf.mtime = Long.parseLong(line.substring(0, a));
+                cf.size = Long.parseLong(line.substring(a + 1, b));
+                cf.path = line.substring(b + 1);
+                cf.name = cf.path.substring(cf.path.lastIndexOf('/') + 1);
+                out.add(cf);
+            } catch (Exception ignored2) {}
+        }
+        return out;
+    }
+
+    static Set<String> referencedChatImgNames(Context ctx, QqParser.Result res) throws Exception {
+        Set<String> names = new HashSet<>();
+        for (QqParser.MediaRef r : res.media.values()) {
+            if (!r.video && r.md5 != null && !r.md5.isEmpty()) names.add(CacheName.cacheName("chatimg", r.md5.toUpperCase()));
+        }
+        File[] pdirs = new File(vault(ctx), "profiles").listFiles();
+        if (pdirs != null) for (File pd : pdirs) {
+            File[] gfs = new File(pd, "groups").listFiles();
+            if (gfs == null) continue;
+            for (File gf : gfs) {
+                if (!gf.getName().endsWith(".json")) continue;
+                JSONObject g = readJson(gf);
+                if (g == null) continue;
+                JSONArray msgs = g.optJSONArray("messages");
+                if (msgs == null) continue;
+                for (int i = 0; i < msgs.length(); i++) collectRefNames(msgs.getJSONObject(i).optJSONArray("segments"), names);
+            }
+        }
+        return names;
+    }
+
+    static void collectRefNames(JSONArray segs, Set<String> names) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            String k = s.optString("k");
+            if ("image".equals(k)) {
+                String md5 = s.optString("md5", "");
+                if (!md5.isEmpty()) names.add(CacheName.cacheName("chatimg", md5.toUpperCase()));
+            } else if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) collectRefNames(items.getJSONObject(j).optJSONArray("segments"), names);
+                JSONArray inf = s.optJSONArray("inferred");
+                if (inf != null) for (int j = 0; j < inf.length(); j++) {
+                    JSONObject in = inf.getJSONObject(j);
+                    String sc = in.optString("srcCache", "");
+                    if (!sc.isEmpty()) names.add(sc);
+                    String md5 = in.optString("md5", "");
+                    if (!md5.isEmpty()) names.add(CacheName.cacheName("chatimg", md5.toUpperCase()));
+                }
+            }
+        }
+    }
+
+    static void inferNestedImages(Context ctx, List<NestedTarget> targets, JSONObject g, File mediaDir, int appUid, File filesDir, List<CacheFile> cache, Set<String> refNames, Set<String> usedCache, Set<String> ignored) throws Exception {
+        if (targets.isEmpty() || cache.isEmpty()) return;
+        StringBuilder sb = new StringBuilder();
+        sb.append("#!/system/bin/sh\n");
+        sb.append("V=").append(shEscape(mediaDir.getAbsolutePath())).append("\n");
+        sb.append("cpin() { src=\"$1\"; ti=\"$2\"; tt=\"$3\"; nm=\"$4\"; md5=$(md5sum \"$src\" 2>/dev/null | cut -d' ' -f1); [ -n \"$md5\" ] || return; cp -f \"$src\" \"$V/$md5.infer\" 2>/dev/null && chown ").append(appUid).append(":").append(appUid).append(" \"$V/$md5.infer\" 2>/dev/null; chmod 644 \"$V/$md5.infer\" 2>/dev/null; echo \"INF|$ti|$md5|$tt|$nm\"; }\n");
+        int total = 0;
+        for (int ti = 0; ti < targets.size(); ti++) {
+            NestedTarget t = targets.get(ti);
+            if (t.expected <= 0 || t.ts <= 0) continue;
+            JSONArray have = t.seg.optJSONArray("inferred");
+            int need = t.expected - (have == null ? 0 : have.length());
+            if (need <= 0) continue;
+            long minT = t.ts - 30L * 86400, maxT = t.ts + 300;
+            List<CacheFile> cand = new ArrayList<>();
+            for (CacheFile cf : cache) {
+                if (usedCache.contains(cf.name) || refNames.contains(cf.name)) continue;
+                if (cf.mtime < minT || cf.mtime > maxT) continue;
+                cand.add(cf);
+            }
+            cand.sort((a, b) -> Long.compare(Math.abs(t.ts - a.mtime), Math.abs(t.ts - b.mtime)));
+            int take = Math.min(need, cand.size());
+            for (int k = 0; k < take; k++) {
+                CacheFile cf = cand.get(k);
+                usedCache.add(cf.name);
+                sb.append("cpin ").append(shEscape(cf.path)).append(" ").append(ti).append(" ").append(cf.mtime).append(" ").append(shEscape(cf.name)).append("\n");
+                total++;
+            }
+        }
+        sb.append("echo INFER_DONE\n");
+        if (total == 0) return;
+        File script = new File(filesDir, "scripts/infer_nested.sh");
+        writeText(script, sb.toString());
+        String out = runRoot(script.getAbsolutePath(), filesDir);
+        for (String line : out.split("\n")) {
+            line = line.trim();
+            if (!line.startsWith("INF|")) continue;
+            String[] p = line.split("\\|", 5);
+            if (p.length < 5) continue;
+            int ti; long mtime; String md5, name;
+            try { ti = Integer.parseInt(p[1]); md5 = p[2]; mtime = Long.parseLong(p[3]); name = p[4]; } catch (Exception e) { continue; }
+            if (ti < 0 || ti >= targets.size()) continue;
+            File temp = new File(mediaDir, md5 + ".infer");
+            if (!temp.exists()) continue;
+            String ext = detectImageExt(temp);
+            File dst = new File(mediaDir, md5 + "." + ext);
+            if (ignored.contains(md5)) { temp.delete(); refNames.add(name); continue; }
+            if (!dst.exists()) { if (!temp.renameTo(dst)) { temp.delete(); continue; } } else { temp.delete(); }
+            JSONObject inf = new JSONObject();
+            inf.put("k", "image"); inf.put("md5", md5); inf.put("name", dst.getName());
+            inf.put("status", "ok"); inf.put("file", "media/" + dst.getName());
+            inf.put("inferred", true); inf.put("srcCache", name); inf.put("ts", mtime);
+            inf.put("caption", "嵌套转发推断 · " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date(mtime * 1000)));
+            NestedTarget t = targets.get(ti);
+            JSONArray arr = t.seg.optJSONArray("inferred");
+            if (arr == null) { arr = new JSONArray(); t.seg.put("inferred", arr); }
+            boolean dup = false;
+            for (int i = 0; i < arr.length(); i++) if (name.equals(arr.getJSONObject(i).optString("srcCache"))) dup = true;
+            if (!dup) arr.put(inf);
+            refNames.add(name);
+            log("嵌套推断: " + t.seg.optString("title", "") + " + " + dst.getName());
+        }
+    }
+
+    static String detectImageExt(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            byte[] b = new byte[12]; int n = in.read(b);
+            if (n >= 8 && (b[0] & 0xff) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return "png";
+            if (n >= 3 && (b[0] & 0xff) == 0xFF && (b[1] & 0xff) == 0xD8) return "jpg";
+            if (n >= 4 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F') return "gif";
+            if (n >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F') return "webp";
+        } catch (Exception ignored2) {}
+        return "jpg";
+    }
+
+    /** Preserve inferred nested-image arrays when a forward message is replaced by a fresh parse. */
+    static void mergeInferred(JSONArray oldSegs, JSONArray newSegs) throws Exception {
+        if (oldSegs == null || newSegs == null) return;
+        int n = Math.min(oldSegs.length(), newSegs.length());
+        for (int i = 0; i < n; i++) {
+            JSONObject os = oldSegs.optJSONObject(i), ns = newSegs.optJSONObject(i);
+            if (os == null || ns == null) continue;
+            if (!"forward".equals(os.optString("k")) || !"forward".equals(ns.optString("k"))) continue;
+            JSONArray oi = os.optJSONArray("inferred");
+            if (oi != null && ns.optJSONArray("inferred") == null) ns.put("inferred", oi);
+            JSONArray oitems = os.optJSONArray("items"), nitems = ns.optJSONArray("items");
+            if (oitems != null && nitems != null) {
+                int m = Math.min(oitems.length(), nitems.length());
+                for (int j = 0; j < m; j++) mergeInferred(oitems.getJSONObject(j).optJSONArray("segments"), nitems.getJSONObject(j).optJSONArray("segments"));
+            }
+        }
     }
 
     static int countImages(JSONArray segs) throws Exception {

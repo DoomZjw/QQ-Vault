@@ -78,6 +78,11 @@ final class ArchiveZip {
             if (!file.isEmpty()) files.add(file);
             String thumb = s.optString("thumb", "");
             if (!thumb.isEmpty()) files.add(thumb);
+            JSONArray inf = s.optJSONArray("inferred");
+            if (inf != null) for (int j = 0; j < inf.length(); j++) {
+                JSONObject in = inf.optJSONObject(j); if (in == null) continue;
+                String f = in.optString("file", ""); if (!f.isEmpty()) files.add(f);
+            }
             collectMedia(s.optJSONArray("items") == null ? null : itemsToSegs(s.optJSONArray("items")), files);
         }
     }

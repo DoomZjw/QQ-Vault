@@ -54,6 +54,10 @@ window.addEventListener('popstate', () => {
   if (!$('#lightbox').classList.contains('hidden')) { hideLightboxDirect(); return; }
   if (!$('#sheet').classList.contains('hidden')) hideSheetDirect();
 });
+window.qqvaultBack = function () {
+  if (typeof lbState !== 'undefined' && !$('#lightbox').classList.contains('hidden') && lbState.scale > 1.05) { lbResetZoom(); return true; }
+  return false;
+};
 function hideLightboxDirect() {
   $('#lightbox').classList.add('hidden');
   ['#lb-cur-img', '#lb-prev-img', '#lb-next-img'].forEach((sel) => { const el = $(sel); if (el) { el.removeAttribute('src'); el.style.visibility = 'hidden'; el.style.transform = ''; el.style.transition = ''; } });
@@ -330,20 +334,44 @@ function senderInfo(msg) {
   };
 }
 
+function forwardHasNestedIncomplete(seg) {
+  if (!seg || seg.k !== 'forward') return false;
+  const items = seg.items || [];
+  if (!items.length) return true;
+  for (const it of items) for (const cs of it.segments || []) {
+    if (cs.k === 'forward' && forwardHasNestedIncomplete(cs)) return true;
+  }
+  return false;
+}
+
 function collectImages() {
   const out = [];
-  const walk = (segs, senderName, ts, msgId, fwdKey, fwdTitle) => {
+  const addImg = (s, senderName, ts, msgId, fwdKey, fwdTitle, stackWarn, inferred) => {
+    if (s.status !== 'ok' || !s.file) return;
+    out.push({ md5: s.md5, file: s.file, name: s.name, status: s.status, sender: senderName, ts, msgId, fwdKey, fwdTitle, stackWarn: !!stackWarn, inferred: !!inferred, caption: s.caption || `${senderName} · ${fmtDateTime(ts)}` });
+  };
+  const walk = (segs, senderName, ts, msgId, fwdKey, fwdTitle, stackWarn) => {
     for (const s of segs || []) {
-      if (s.k === 'image') out.push({ md5: s.md5, file: s.file, name: s.name, status: s.status, sender: senderName, ts, msgId, fwdKey, fwdTitle, caption: `${senderName} · ${fmtDateTime(ts)}` });
+      if (s.k === 'image') addImg(s, senderName, ts, msgId, fwdKey, fwdTitle, stackWarn, false);
       if (s.k === 'forward') {
+        const top = !fwdKey;
         const key = fwdKey || `${msgId}:${s.resid || s.title || 'fwd'}`;
         const title = fwdTitle || s.title || '聊天记录';
-        for (const it of s.items || []) walk(it.segments, it.sender && it.sender.name ? it.sender.name : (state.members[String(it.sender && it.sender.uin)] || {}).name || 'QQ用户', it.ts, msgId, key, title);
+        let warn = stackWarn;
+        if (top && forwardHasNestedIncomplete(s)) warn = true;
+        const items = s.items || [];
+        for (const it of items) {
+          const nm = it.sender && it.sender.name ? it.sender.name : (state.members[String(it.sender && it.sender.uin)] || {}).name || 'QQ用户';
+          walk(it.segments, nm, it.ts, msgId, key, title, warn);
+        }
+        if (s.inferred && s.inferred.length) {
+          for (const inf of s.inferred) addImg(inf, '嵌套转发推断', inf.ts || ts, msgId, key, title, true, true);
+        }
       }
     }
   };
-  for (const msg of state.group.messages || []) walk(msg.segments, senderInfo(msg).name, msg.ts, msg.id, null, null);
-  return out.filter((x) => x.status === 'ok' && x.file);
+  for (const msg of state.group.messages || []) walk(msg.segments, senderInfo(msg).name, msg.ts, msg.id, null, null, false);
+  return out;
 }
 
 /* ---------------- chat render ---------------- */
@@ -368,7 +396,7 @@ function segHtml(s, msg) {
       return `<button class="fwd-card" data-fwd="${escAttr(s.resid || '')}" data-ts="${msg && msg.ts || 0}">
         <div class="fwd-title">${esc(s.title || '[聊天记录]')}</div>
         <div class="fwd-preview">${preview}</div>
-        <div class="fwd-summary">${esc(s.summary || (s.items && s.items.length ? `查看${s.items.length}条转发消息` : '查看'))} ›</div></button>`;
+        <div class="fwd-summary">${esc(s.summary || (s.items && s.items.length ? `查看${s.items.length}条转发消息` : '查看'))}${s.inferred && s.inferred.length ? `<span class="inferred-tag">推断${s.inferred.length}张</span>` : ''} ›</div></button>`;
     }
     case 'reply':
       return `<div class="reply-quote">${esc(s.summary || (s.seq ? `回复 #${s.seq}` : '回复'))}</div>`;
@@ -461,14 +489,26 @@ function imagesFromNode(node) {
 function openForward(seg, msg) {
   const items = seg.items || [];
   const topMsgId = msg && msg.id ? msg.id : '';
+  const inferred = seg.inferred || [];
   const images = [];
   const walkImgs = (segs) => { for (const s of segs || []) { if (s.k === 'image' && s.file && s.status === 'ok') images.push({ file: s.file, caption: '', md5: s.md5, msgId: topMsgId }); if (s.k === 'forward') for (const it of s.items || []) walkImgs(it.segments); } };
   walkImgs([seg]);
+  for (const inf of inferred) if (inf.file && inf.status === 'ok' && !images.some((x) => x.file === inf.file)) images.push({ file: inf.file, caption: inf.caption || '嵌套转发推断', md5: inf.md5, msgId: topMsgId, inferred: true });
   let html = `<div class="fwd-sheet">
     <div class="fwd-head"><div class="title">${esc(seg.title || '聊天记录')}</div><div class="sub">${esc(seg.source || '')}${seg.summary ? ' · ' + esc(seg.summary) : ''}</div></div>`;
   if (!items.length) {
-    html += `<div class="fwd-preview" style="padding:0 8px">${(seg.preview || []).map((t) => `<div style="white-space:normal;padding:3px 0">${esc(t)}</div>`).join('') || '<div class="hint">这条转发在本地没有可还原的明细（旧版转发或未缓存）。</div>'}
-      <div class="hint" style="white-space:normal;margin-top:8px">QQ 本地数据库里这条转发只有摘要，没有子消息明细（需要联网才能拉取）；里面图片的缓存文件可能存在，但数据库没有“哪张图属于这条转发”的对应关系，无法离线还原。</div></div>`;
+    html += `<div class="fwd-preview" style="padding:0 8px">${(seg.preview || []).map((t) => `<div style="white-space:normal;padding:3px 0">${esc(t)}</div>`).join('') || '<div class="hint">这条转发在本地没有可还原的明细（旧版转发或未缓存）。</div>'}`;
+    if (inferred.length) {
+      html += `<div class="hint" style="white-space:normal;margin-top:8px;background:#ffd84d;color:#000;padding:6px 8px;border-radius:8px">以下 ${inferred.length} 张图片按 QQ 缓存时间推断为这条嵌套转发的内容，可能有误。</div><div class="gal-grid" style="margin-top:8px">`;
+      inferred.forEach((inf, i) => {
+        if (inf.status !== 'ok' || !inf.file) { html += `<div class="gal-cell" style="display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted)">已删除</div>`; return; }
+        html += `<button class="gal-cell nested-inf-cell" data-file="${escAttr(inf.file)}" data-md5="${escAttr(inf.md5 || '')}"><span class="inferred-tag cell-tag">推断</span><img loading="lazy" src="${escAttr(mediaUrl(inf.file))}" alt=""><span class="date-tag">${esc(fmtDate(inf.ts || 0).slice(5))}</span></button>`;
+      });
+      html += `</div>`;
+    } else if ((seg.preview || []).some((t) => String(t).includes('[图片]'))) {
+      html += `<div class="hint" style="white-space:normal;margin-top:8px">未能从 QQ 缓存中按时间推断出这条嵌套转发的图片（可能已被清理）。</div>`;
+    }
+    html += `<div class="hint" style="white-space:normal;margin-top:8px">QQ 本地数据库里这条转发只有摘要，没有子消息明细（需要联网才能拉取）；上面是由缓存时间推断的图片，可能不准。</div></div>`;
   } else {
     let lastDate = '';
     for (const it of items) {
@@ -498,13 +538,35 @@ function openForward(seg, msg) {
       openLightbox(images, idx);
     });
   });
+  $$('.nested-inf-cell', body).forEach((cell) => {
+    attachLongPress(cell, () => ({ md5: cell.dataset.md5, file: cell.dataset.file, msgId: topMsgId }));
+    cell.addEventListener('click', () => {
+      if (lpSuppressed()) return;
+      const file = cell.dataset.file;
+      let idx = images.findIndex((x) => x.file === file);
+      if (idx < 0) { images.push({ file, caption: '嵌套转发推断', md5: cell.dataset.md5, msgId: topMsgId, inferred: true }); idx = images.length - 1; }
+      openLightbox(images, idx);
+    });
+  });
   $$('.fwd-card', body).forEach((el) => el.addEventListener('click', () => {
-    // nested forward: find segment with matching resid
-    const resid = el.dataset.fwd;
+    // nested forward: locate the segment by its rendering position (resid can be empty)
     let found = null;
-    const findSeg = (segs) => { for (const s of segs || []) { if (s.k === 'forward' && (s.resid || '') === resid) { found = s; return; } if (s.k === 'forward') for (const it of s.items || []) findSeg(it.segments); } };
-    findSeg(items.map((it) => it.segments));
-    if (found) openForward(found);
+    const itemEl = el.closest('.fwd-item');
+    const itemEls = $$('.fwd-item', body);
+    const ii = itemEl ? itemEls.indexOf(itemEl) : -1;
+    const it = ii >= 0 ? items[ii] : null;
+    if (it) {
+      const cards = $$('.fwd-card', itemEl);
+      const ci = cards.indexOf(el);
+      const fwds = (it.segments || []).filter((s) => s.k === 'forward');
+      found = fwds[ci] || null;
+    }
+    if (!found) {
+      const resid = el.dataset.fwd;
+      const findSeg = (segs) => { for (const s of segs || []) { if (s.k === 'forward' && resid && (s.resid || '') === resid) { found = s; return; } if (s.k === 'forward') for (const q of s.items || []) findSeg(q.segments); } };
+      for (const q of items) findSeg(q.segments);
+    }
+    if (found) openForward(found, msg);
     else toast('嵌套转发暂无可还原明细');
   }));
 }
@@ -552,7 +614,8 @@ function renderGallery() {
   let html = `<div class="gallery"><div class="gal-head"><span class="gal-title">共 ${tiles.length} 格 · ${flat.length} 张</span>${chips.join('')}</div><div class="gal-grid">`;
   tiles.forEach((t, i) => {
     const img = t.imgs[0]; const count = t.imgs.length;
-    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}" data-msg="${escAttr(img.msgId || '')}">${t.fwd ? '<span class="fwd-stack-tag">转发</span>' : ''}<img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt="" onerror="this.remove();this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;missing-txt&quot;>加载失败</span>')">
+    const warn = t.imgs.some((x) => x.stackWarn);
+    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}" data-msg="${escAttr(img.msgId || '')}">${warn ? '<span class="nested-warn">含嵌套转发（可能有误）</span>' : (t.fwd ? '<span class="fwd-stack-tag">转发</span>' : '')}<img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt="" onerror="this.remove();this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;missing-txt&quot;>加载失败</span>')">
       ${favs.has(favKey(img)) ? '<span class="fav-mark">★</span>' : ''}<span class="date-tag">${esc(fmtDate(img.ts).slice(5))}</span>${count > 1 ? `<span class="stack-badge">${count}</span>` : ''}</button>`;
   });
   html += '</div></div>';
@@ -580,10 +643,15 @@ function renderGallery() {
 
 function openStackPopup(tile) {
   const imgs = tile.imgs;
+  const inferredCount = imgs.filter((x) => x.inferred).length;
+  const warn = imgs.some((x) => x.stackWarn);
   const title = (imgs[0].fwdTitle || '聊天记录') + ` · ${imgs.length} 张`;
-  let html = `<div class="hint" style="margin-bottom:8px">同一条转发记录里的图片</div><div class="gal-grid">`;
+  let html = '';
+  if (warn) html += `<div class="hint" style="margin-bottom:8px;background:#ffd84d;color:#000;padding:6px 8px;border-radius:8px">含嵌套转发（可能有误）${inferredCount ? '：带“推断”标记的图片由 QQ 缓存时间推断，可能不属于这条转发' : ''}</div>`;
+  else html += `<div class="hint" style="margin-bottom:8px">同一条转发记录里的图片</div>`;
+  html += `<div class="gal-grid">`;
   imgs.forEach((img, i) => {
-    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}"><img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt=""><span class="date-tag">${esc(fmtDate(img.ts).slice(5))}</span></button>`;
+    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}" data-msg="${escAttr(img.msgId || '')}">${img.inferred ? '<span class="inferred-tag cell-tag">推断</span>' : ''}<img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt=""><span class="date-tag">${esc(fmtDate(img.ts).slice(5))}</span></button>`;
   });
   html += '</div>';
   openSheet(title, html);
@@ -625,8 +693,8 @@ function lbResetZoom() {
 }
 function lbSetTrack(offset, animate) {
   const st = lbStageEl(); if (!st) return;
-  const w = st.clientWidth || 1; const slideW = w * 0.8;
-  const base = -slideW + (w - slideW) / 2;
+  const w = st.clientWidth || 1;
+  const base = -w;
   const track = $('#lb-track');
   track.style.transition = animate ? 'transform .22s ease' : 'none';
   track.style.transform = `translateX(${base + offset}px)`;

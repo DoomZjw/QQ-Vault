@@ -168,7 +168,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack(); else super.onBackPressed();
+        if (web == null) { super.onBackPressed(); return; }
+        web.evaluateJavascript("(window.qqvaultBack && window.qqvaultBack()) ? true : false", value -> {
+            if ("true".equals(value)) return;
+            if (web.canGoBack()) web.goBack(); else MainActivity.super.onBackPressed();
+        });
     }
 
     @Override protected void onDestroy() {
