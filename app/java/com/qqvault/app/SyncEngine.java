@@ -285,8 +285,22 @@ final class SyncEngine {
                 boolean retract = settings.optBoolean("syncRetractions", false);
                 if (om != null) for (int k = 0; k < om.length(); k++) {
                     JSONObject mm = om.getJSONObject(k); String mid = mm.getString("id");
-                    if (newById.containsKey(mid)) { JSONObject nu = newById.get(mid); if (retract) nu.remove("recalled"); merged.put(nu); seen.add(mid); }
-                    else {
+                    if (newById.containsKey(mid)) {
+                        JSONObject nu = newById.get(mid);
+                        JSONArray nseg = nu.optJSONArray("segments");
+                        JSONArray oseg = mm.optJSONArray("segments");
+                        boolean newEmpty = nseg == null || nseg.length() == 0;
+                        boolean oldHad = oseg != null && oseg.length() > 0;
+                        if (newEmpty && oldHad) {
+                            // QQ cleared the message content (tombstone): keep old content, optionally mark recalled.
+                            if (retract) mm.put("recalled", true);
+                            merged.put(mm);
+                        } else {
+                            if (retract) nu.remove("recalled");
+                            merged.put(nu);
+                        }
+                        seen.add(mid);
+                    } else {
                         if (retract) mm.put("recalled", true);
                         merged.put(mm);
                     }
