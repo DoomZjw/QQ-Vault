@@ -292,7 +292,18 @@ final class SyncEngine {
         for (int i = 0; i < summaries.length(); i++) {
             JSONObject s = summaries.getJSONObject(i); String gid = s.getString("id");
             JSONObject g = groupMap.get(gid);
-            if (g != null) { s.put("name", g.optString("name", s.optString("name"))); s.put("messageCount", g.getJSONArray("messages").length()); }
+            if (g != null) {
+                s.put("name", g.optString("name", s.optString("name")));
+                JSONArray gm = g.getJSONArray("messages");
+                long lts = 0; int imgc = 0;
+                for (int k = 0; k < gm.length(); k++) {
+                    JSONObject mm = gm.getJSONObject(k);
+                    lts = Math.max(lts, mm.optLong("ts", 0));
+                    imgc += countImages(mm.optJSONArray("segments"));
+                }
+                s.put("messageCount", gm.length()); s.put("images", imgc); s.put("lastTs", lts);
+                s.put("memberCount", g.optJSONArray("members") == null ? 0 : g.getJSONArray("members").length());
+            }
             outSummaries.put(s); doneG.add(gid);
         }
         if (oldIndex != null) {
@@ -344,6 +355,20 @@ final class SyncEngine {
         log("同步完成");
     }
 
+    static int countImages(JSONArray segs) throws Exception {
+        if (segs == null) return 0;
+        int n = 0;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject sg = segs.getJSONObject(i);
+            if ("image".equals(sg.optString("k"))) n++;
+            JSONArray items = sg.optJSONArray("items");
+            if (items != null) for (int j = 0; j < items.length(); j++) {
+                JSONObject it = items.getJSONObject(j);
+                n += countImages(it.optJSONArray("segments"));
+            }
+        }
+        return n;
+    }
     static void collectSenders(JSONArray messages, Set<String> out) throws Exception {
         for (int i = 0; i < messages.length(); i++) {
             JSONObject m = messages.getJSONObject(i);

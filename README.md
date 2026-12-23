@@ -52,7 +52,7 @@
 
 ## 构建
 
-需要 JDK 17、Android SDK `build-tools;36.0.0`、`platforms;android-36`：
+需要 JDK 17、Android SDK 的 `platforms/android-29/android.jar`（以及 `build-tools/36.0.0` 里的 d8），系统装 `aapt`、`zipalign`、`apksigner`（Debian/Ubuntu 有 arm64 包）。在 arm64 主机上官方 build-tools 的 aapt2 是 x86_64，跑不了，所以 `build.sh` 用系统的 aapt(v1) + android-29 platform jar 打包，`targetSdk=29`，只用 API ≤ 29 的接口；签名用 apksigner(v2/v3)。
 
 ```bash
 ANDROID_SDK=/opt/android-sdk bash app/build.sh
