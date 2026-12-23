@@ -395,10 +395,15 @@ final class QqParser {
             } else if ("video".equals(k)) {
                 String md5 = s.optString("md5");
                 File f = new File(mediaDir, md5 + ".mp4");
+                File th = new File(mediaDir, md5 + "_thumb.png");
+                boolean hasThumb = th.exists() && th.length() > 0;
+                if (hasThumb) s.put("thumb", "media/" + th.getName());
                 if (f.exists() && f.length() > 0) {
                     s.put("status", "ok"); s.put("file", "media/" + f.getName());
-                    File th = new File(mediaDir, md5 + "_thumb.png");
-                    if (th.exists()) s.put("thumb", "media/" + th.getName());
+                } else if (hasThumb) {
+                    s.put("status", "thumb");
+                } else {
+                    s.put("status", "hook");
                 }
             } else if ("forward".equals(k)) {
                 JSONArray items = s.optJSONArray("items");

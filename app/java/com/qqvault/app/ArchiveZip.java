@@ -217,6 +217,7 @@ final class ArchiveZip {
         if (!pf) { JSONObject p = new JSONObject(); p.put("uin", uin); p.put("nickname", profile.optString("nickname", "")); p.put("uid", profile.optString("uid", "")); p.put("avatar", "avatars/" + uin + ".jpg"); pa.put(p); }
         if (profiles.optString("active", "").isEmpty()) profiles.put("active", uin);
         SyncEngine.writeText(SyncEngine.profilesFile(ctx), profiles.toString());
+        try { SyncEngine.crossSyncAfterImport(ctx); } catch (Exception ignored) {}
         return manifest;
     }
 }

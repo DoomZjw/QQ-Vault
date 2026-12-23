@@ -476,9 +476,6 @@ final class SyncEngine {
             }
         } catch (Exception e) { log("头像下载失败(不影响): " + e.getMessage()); }
 
-        if (settings.optBoolean("experimentalReverseCache", false)) {
-            try { int n = reverseFillQQ(ctx, groupMap, id.uin, mediaDir); log("反向补 QQ 缓存: 写入 " + n + " 个"); } catch (Exception e) { log("反向补缓存失败: " + e.getMessage()); }
-        }
         settings.put("lastSyncAt", System.currentTimeMillis() / 1000);
         writeText(settingsFile(ctx), settings.toString());
         deleteTree(sync);
@@ -695,6 +692,87 @@ final class SyncEngine {
                 JSONArray items = s.optJSONArray("items");
                 if (items != null) for (int j = 0; j < items.length(); j++) { JSONObject it = items.getJSONObject(j); n += reverseSegs(sb, it.optJSONArray("segments"), it.optLong("ts", ts), mediaDir); }
             }
+        }
+        return n;
+    }
+
+    /** On-demand action for the "补回 QQ 缓存" button. */
+    static int reverseFillNow(Context ctx) throws Exception {
+        File vault = vault(ctx);
+        File[] pdirs = new File(vault, "profiles").listFiles();
+        if (pdirs == null) return 0;
+        int total = 0;
+        for (File pd : pdirs) {
+            if (!pd.isDirectory()) continue;
+            File[] gfs = new File(pd, "groups").listFiles();
+            if (gfs == null) continue;
+            File mediaDir = new File(pd, "media");
+            Map<String, JSONObject> map = new LinkedHashMap<>();
+            for (File gf : gfs) {
+                if (!gf.getName().endsWith(".json")) continue;
+                JSONObject g = readJson(gf);
+                if (g != null) map.put(gf.getName(), g);
+            }
+            if (map.isEmpty()) continue;
+            total += reverseFillQQ(ctx, map, pd.getName(), mediaDir);
+        }
+        return total;
+    }
+
+    /** Run cross-account filling over every archived group (used after importing an archive). */
+    static int crossSyncAfterImport(Context ctx) throws Exception {
+        JSONObject settings = ensureSettings(ctx);
+        if (!settings.optBoolean("experimentalCrossSync", true)) return 0;
+        Set<String> ignored = new HashSet<>();
+        JSONArray iga = settings.optJSONArray("ignoredMedia");
+        if (iga != null) for (int i = 0; i < iga.length(); i++) ignored.add(iga.optString(i));
+        File vault = vault(ctx);
+        File[] pdirs = new File(vault, "profiles").listFiles();
+        if (pdirs == null) return 0;
+        int n = 0;
+        for (File pd : pdirs) {
+            if (!pd.isDirectory()) continue;
+            String uin = pd.getName();
+            File[] gfs = new File(pd, "groups").listFiles();
+            if (gfs == null) continue;
+            File mediaDir = new File(pd, "media");
+            File idxF = new File(pd, "index.json");
+            JSONObject idx = readJson(idxF);
+            boolean idxChanged = false;
+            for (File gf : gfs) {
+                if (!gf.getName().endsWith(".json")) continue;
+                JSONObject g = readJson(gf);
+                if (g == null) continue;
+                String gid = g.optString("id", gf.getName().substring(0, gf.getName().length() - 5));
+                crossSync(ctx, uin, g, mediaDir, ignored);
+                JSONArray msgs = g.optJSONArray("messages");
+                g.put("messages", sortMessages(msgs));
+                writeText(gf, g.toString());
+                n++;
+                if (idx != null) {
+                    JSONArray gl = idx.optJSONArray("groups");
+                    if (gl != null) for (int i = 0; i < gl.length(); i++) {
+                        JSONObject sum = gl.getJSONObject(i);
+                        if (gid.equals(sum.optString("id"))) {
+                            JSONArray mm = g.optJSONArray("messages");
+                            int im = 0; long last = 0;
+                            if (mm != null) for (int j = 0; j < mm.length(); j++) {
+                                JSONObject m = mm.getJSONObject(j);
+                                last = Math.max(last, m.optLong("ts", 0));
+                                im += countImages(m.optJSONArray("segments"));
+                            }
+                            sum.put("messageCount", mm == null ? 0 : mm.length());
+                            sum.put("images", im);
+                            sum.put("lastTs", last);
+                            JSONArray mems = g.optJSONArray("members");
+                            sum.put("memberCount", mems == null ? 0 : mems.length());
+                            idxChanged = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (idx != null && idxChanged) writeText(idxF, idx.toString());
         }
         return n;
     }

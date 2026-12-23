@@ -35,7 +35,13 @@
 </div>
 <div id="lightbox" class="lightbox hidden">
   <div class="lb-top"><span id="lb-caption"></span><button id="lb-close" class="icon-btn lb-close">✕</button></div>
-  <img id="lb-img" alt="">
+  <div id="lb-stage" class="lb-stage">
+    <div id="lb-track" class="lb-track">
+      <div class="lb-slide"><img id="lb-prev-img" alt=""></div>
+      <div class="lb-slide"><img id="lb-cur-img" alt=""></div>
+      <div class="lb-slide"><img id="lb-next-img" alt=""></div>
+    </div>
+  </div>
   <button id="lb-prev" class="lb-nav lb-prev" aria-label="上一张">‹</button>
   <button id="lb-next" class="lb-nav lb-next" aria-label="下一张">›</button>
   <div class="lb-actions"><button id="lb-fav" class="lb-btn">☆ 收藏</button><button id="lb-save" class="lb-btn">保存到相册</button></div>

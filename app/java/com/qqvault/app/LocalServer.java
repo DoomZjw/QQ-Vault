@@ -153,6 +153,12 @@ final class LocalServer {
                 Thread t = new Thread(() -> SyncEngine.run(ctx), "qqv-sync"); t.setDaemon(true); t.start();
                 json(out, 200, "{\"started\":true}"); return;
             }
+            if ("/api/reverse-cache".equals(path)) {
+                JSONObject o = new JSONObject();
+                try { int n = SyncEngine.reverseFillNow(ctx); o.put("ok", true); o.put("added", n); }
+                catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                json(out, 200, o.toString()); return;
+            }
             if ("/api/discover-groups".equals(path)) {
                 JSONObject o = new JSONObject();
                 try { o = SyncEngine.discoverGroups(ctx); }

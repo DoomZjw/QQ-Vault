@@ -42,18 +42,30 @@ async function apiPost(url, obj) {
 
 /* ---------------- overlay history: Android back gesture closes overlays ---------------- */
 state.pushedDepth = state.pushedDepth || 0;
-function overlayPush() { try { history.pushState({ qov: 1 }, ''); state.pushedDepth = (state.pushedDepth || 0) + 1; } catch (e) {} }
+state.overlayStack = state.overlayStack || [];
+function overlayPush(kind) {
+  try { history.pushState({ qov: 1 }, ''); state.pushedDepth = (state.pushedDepth || 0) + 1; state.overlayStack.push(kind || 'sheet'); } catch (e) {}
+}
 window.addEventListener('popstate', () => {
   if (state.pushedDepth > 0) state.pushedDepth--;
+  const top = state.overlayStack.pop();
+  if (top === 'lightbox') { hideLightboxDirect(); return; }
+  if (top === 'sheet') { hideSheetDirect(); return; }
   if (!$('#lightbox').classList.contains('hidden')) { hideLightboxDirect(); return; }
   if (!$('#sheet').classList.contains('hidden')) hideSheetDirect();
 });
-function hideLightboxDirect() { $('#lightbox').classList.add('hidden'); $('#lb-img').src = ''; state.lbList = []; state.lbIdx = 0; }
+function hideLightboxDirect() {
+  $('#lightbox').classList.add('hidden');
+  ['#lb-cur-img', '#lb-prev-img', '#lb-next-img'].forEach((sel) => { const el = $(sel); if (el) { el.removeAttribute('src'); el.style.visibility = 'hidden'; el.style.transform = ''; el.style.transition = ''; } });
+  const track = $('#lb-track'); if (track) { track.style.transition = 'none'; track.style.transform = 'translateX(0)'; }
+  state.lbList = []; state.lbIdx = 0;
+  if (typeof lbState !== 'undefined') { lbState.scale = 1; lbState.tx = 0; lbState.ty = 0; lbState.mode = null; lbState.animating = false; }
+}
 function hideSheetDirect() { $('#sheet').classList.add('hidden'); }
-function overlayClose() {
-  const open = !$('#lightbox').classList.contains('hidden') || !$('#sheet').classList.contains('hidden');
-  if (open && state.pushedDepth > 0) { try { history.back(); return; } catch (e) {} }
-  hideLightboxDirect(); hideSheetDirect();
+function overlayClose(kind) {
+  const top = state.overlayStack[state.overlayStack.length - 1];
+  if (top && state.pushedDepth > 0) { try { history.back(); return; } catch (e) {} }
+  if (kind === 'lightbox') hideLightboxDirect(); else hideSheetDirect();
 }
 
 /* ---------------- jump to bottom ---------------- */
@@ -72,7 +84,7 @@ function attachLongPress(el, infoProvider) {
   const start = (x, y) => { lpStart = { x, y }; clearTimeout(lpTimer); lpTimer = setTimeout(() => { const info = typeof infoProvider === 'function' ? infoProvider() : infoProvider; if (info && info.md5) { lpFiredAt = Date.now(); openMediaMenu(info); } }, 520); };
   const move = (x, y) => { if (lpStart && (Math.abs(x - lpStart.x) > 12 || Math.abs(y - lpStart.y) > 12)) { clearTimeout(lpTimer); lpStart = null; } };
   const end = () => { clearTimeout(lpTimer); lpStart = null; };
-  el.addEventListener('touchstart', (e) => { const t = e.touches[0]; start(t.clientX, t.clientY); }, { passive: true });
+  el.addEventListener('touchstart', (e) => { if (e.touches.length > 1) { clearTimeout(lpTimer); lpStart = null; return; } const t = e.touches[0]; start(t.clientX, t.clientY); }, { passive: true });
   el.addEventListener('touchmove', (e) => { const t = e.touches[0]; move(t.clientX, t.clientY); }, { passive: true });
   el.addEventListener('touchend', end, { passive: true });
   el.addEventListener('touchcancel', end, { passive: true });
@@ -95,11 +107,14 @@ function openMediaMenu(info) {
   if (!info || !info.md5) return;
   const uin = state.active, gid = state.gid;
   const html = `<div class="set-group"><div class="hint" style="margin-bottom:6px">${esc(info.file ? info.file.split('/').pop() : info.md5)}</div>
+    ${info.msgId ? '<button class="menu-btn" id="m-locate">定位到聊天</button>' : ''}
     <button class="menu-btn primary" id="m-save">保存到相册</button>
     <button class="menu-btn" id="m-del">删除</button>
     <button class="menu-btn danger" id="m-purge">永久删除</button>
     <div class="hint">删除：从本机归档移除，之后同步可能恢复。永久删除：以后同步不再同步这张图（不影响 QQ 缓存）。</div></div>`;
   openSheet('图片操作', html);
+  const loc = $('#m-locate');
+  if (loc) loc.addEventListener('click', () => { closeSheet(); setTimeout(() => locateMessage(info.msgId), 130); });
   $('#m-save').addEventListener('click', () => { saveImageFile(info.file, info.md5); closeSheet(); });
   $('#m-del').addEventListener('click', () => {
     if (!mediaActionAvailable()) { toast('App 内可用'); return; }
@@ -121,6 +136,19 @@ function openMediaMenu(info) {
       closeSheet();
     });
   });
+}
+
+/* ---------------- locate message in chat ---------------- */
+function locateMessage(msgId) {
+  if (!msgId) { toast('找不到对应消息'); return; }
+  if (state.view !== 'chat') setView('chat'); else render();
+  setTimeout(() => {
+    const el = $$('.msg').find((m) => String(m.dataset.mid) === String(msgId));
+    if (!el) { toast('这条消息不在当前归档里（可能只在某条转发的明细中）'); return; }
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('msg-flash');
+    setTimeout(() => el.classList.remove('msg-flash'), 1900);
+  }, 80);
 }
 
 /* ---------------- group selection before first sync ---------------- */
@@ -234,12 +262,8 @@ function bindGlobal() {
     if (window.QQVaultBridge && window.QQVaultBridge.openExternal) window.QQVaultBridge.openExternal(u);
     else { try { window.open(u, '_blank', 'noopener'); } catch (err) {} }
   });
-  let lbTX = 0, lbTY = 0, lbMoved = false;
-  const lb = $('#lightbox');
-  lb.addEventListener('touchstart', (e) => { const t = e.changedTouches[0]; lbTX = t.clientX; lbTY = t.clientY; lbMoved = false; }, { passive: true });
-  lb.addEventListener('touchmove', (e) => { const t = e.changedTouches[0]; if (Math.abs(t.clientX - lbTX) > 12 || Math.abs(t.clientY - lbTY) > 12) lbMoved = true; }, { passive: true });
-  lb.addEventListener('touchend', (e) => { if (!lbMoved) return; const t = e.changedTouches[0]; const dx = t.clientX - lbTX, dy = t.clientY - lbTY; if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) stepLightbox(dx < 0 ? 1 : -1); }, { passive: true });
-  attachLongPress($('#lb-img'), () => { const im = state.lbList[state.lbIdx]; return im ? { md5: im.md5, file: im.file } : null; });
+  initLightboxGestures();
+  attachLongPress($('#lb-cur-img'), () => { const im = state.lbList[state.lbIdx]; return im ? { md5: im.md5, file: im.file, msgId: im.msgId } : null; });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { if (!$('#lightbox').classList.contains('hidden')) closeLightbox(); else closeSheet(); }
     if (e.key === 'ArrowLeft') stepLightbox(-1);
@@ -308,13 +332,17 @@ function senderInfo(msg) {
 
 function collectImages() {
   const out = [];
-  const walk = (segs, senderName, ts, msgId) => {
+  const walk = (segs, senderName, ts, msgId, fwdKey, fwdTitle) => {
     for (const s of segs || []) {
-      if (s.k === 'image') out.push({ md5: s.md5, file: s.file, name: s.name, status: s.status, sender: senderName, ts, msgId, caption: `${senderName} · ${fmtDateTime(ts)}` });
-      if (s.k === 'forward') for (const it of s.items || []) walk(it.segments, it.sender && it.sender.name ? it.sender.name : (state.members[String(it.sender && it.sender.uin)] || {}).name || 'QQ用户', it.ts, it.id);
+      if (s.k === 'image') out.push({ md5: s.md5, file: s.file, name: s.name, status: s.status, sender: senderName, ts, msgId, fwdKey, fwdTitle, caption: `${senderName} · ${fmtDateTime(ts)}` });
+      if (s.k === 'forward') {
+        const key = fwdKey || `${msgId}:${s.resid || s.title || 'fwd'}`;
+        const title = fwdTitle || s.title || '聊天记录';
+        for (const it of s.items || []) walk(it.segments, it.sender && it.sender.name ? it.sender.name : (state.members[String(it.sender && it.sender.uin)] || {}).name || 'QQ用户', it.ts, msgId, key, title);
+      }
     }
   };
-  for (const msg of state.group.messages || []) walk(msg.segments, senderInfo(msg).name, msg.ts, msg.id);
+  for (const msg of state.group.messages || []) walk(msg.segments, senderInfo(msg).name, msg.ts, msg.id, null, null);
   return out.filter((x) => x.status === 'ok' && x.file);
 }
 
@@ -345,8 +373,9 @@ function segHtml(s, msg) {
     case 'reply':
       return `<div class="reply-quote">${esc(s.summary || (s.seq ? `回复 #${s.seq}` : '回复'))}</div>`;
     case 'video': {
-      if (s.file && s.status === 'ok') return `<div class="seg"><video class="seg-img" controls preload="metadata" src="${escAttr(mediaUrl(s.file))}"></video></div>`;
-      return `<div class="placeholder-card">视频${s.duration ? ` · ${Math.round(s.duration / 1000)}s` : ''}${s.name ? ` · ${esc(s.name)}` : ''}（已预留，暂未归档）</div>`;
+      if (s.file && s.status === 'ok') return `<div class="seg"><video class="seg-img" controls preload="metadata" poster="${s.thumb ? escAttr(mediaUrl(s.thumb)) : ''}" src="${escAttr(mediaUrl(s.file))}"></video></div>`;
+      if (s.thumb && s.status === 'thumb') return `<div class="seg"><div class="video-ph"><img src="${escAttr(mediaUrl(s.thumb))}" alt="视频封面" loading="lazy"><span class="play-badge">▶</span><span class="vnote">视频未缓存 · 在 QQ 里点开播放后再同步</span></div></div>`;
+      return `<div class="placeholder-card">视频${s.duration ? ` · ${Math.round(s.duration / 1000)}s` : ''}${s.name ? ` · ${esc(s.name)}` : ''}（QQ 本地未缓存）</div>`;
     }
     case 'file': return `<div class="placeholder-card">文件 · ${esc(s.name || '未命名')}${s.size ? ` · ${(s.size / 1024).toFixed(0)} KB` : ''}（已预留）</div>`;
     case 'face': return `<div class="seg">[表情${s.text ? ' ' + esc(s.text) : ''}${s.id ? ' #' + esc(s.id) : ''}]</div>`;
@@ -403,12 +432,12 @@ function renderChat() {
 
 function bindChatEvents(root) {
   $$('.seg-img-wrap', root).forEach((el) => {
-    attachLongPress(el, () => ({ md5: el.dataset.img, file: el.dataset.file }));
+    attachLongPress(el, () => ({ md5: el.dataset.img, file: el.dataset.file, msgId: el.closest('.msg') ? el.closest('.msg').dataset.mid : '' }));
     el.addEventListener('click', () => {
       if (lpSuppressed()) return;
       const file = el.dataset.file;
       const fwd = el.closest('.fwd-body');
-      const list = fwd ? imagesFromNode(fwd) : state.images.map((i) => ({ file: i.file, caption: i.caption, md5: i.md5 }));
+      const list = fwd ? imagesFromNode(fwd) : state.images.map((i) => ({ file: i.file, caption: i.caption, md5: i.md5, msgId: i.msgId }));
       let idx = list.findIndex((x) => x.file === file);
       if (idx < 0) { list.push({ file, caption: '', md5: el.dataset.img }); idx = list.length - 1; }
       openLightbox(list, idx);
@@ -431,13 +460,15 @@ function imagesFromNode(node) {
 /* ---------------- forward sheet ---------------- */
 function openForward(seg, msg) {
   const items = seg.items || [];
+  const topMsgId = msg && msg.id ? msg.id : '';
   const images = [];
-  const walkImgs = (segs) => { for (const s of segs || []) { if (s.k === 'image' && s.file && s.status === 'ok') images.push({ file: s.file, caption: '', md5: s.md5 }); if (s.k === 'forward') for (const it of s.items || []) walkImgs(it.segments); } };
+  const walkImgs = (segs) => { for (const s of segs || []) { if (s.k === 'image' && s.file && s.status === 'ok') images.push({ file: s.file, caption: '', md5: s.md5, msgId: topMsgId }); if (s.k === 'forward') for (const it of s.items || []) walkImgs(it.segments); } };
   walkImgs([seg]);
   let html = `<div class="fwd-sheet">
     <div class="fwd-head"><div class="title">${esc(seg.title || '聊天记录')}</div><div class="sub">${esc(seg.source || '')}${seg.summary ? ' · ' + esc(seg.summary) : ''}</div></div>`;
   if (!items.length) {
-    html += `<div class="fwd-preview" style="padding:0 8px">${(seg.preview || []).map((t) => `<div style="white-space:normal;padding:3px 0">${esc(t)}</div>`).join('') || '<div class="hint">这条转发在本地没有可还原的明细（旧版转发或未缓存）。</div>'}</div>`;
+    html += `<div class="fwd-preview" style="padding:0 8px">${(seg.preview || []).map((t) => `<div style="white-space:normal;padding:3px 0">${esc(t)}</div>`).join('') || '<div class="hint">这条转发在本地没有可还原的明细（旧版转发或未缓存）。</div>'}
+      <div class="hint" style="white-space:normal;margin-top:8px">QQ 本地数据库里这条转发只有摘要，没有子消息明细（需要联网才能拉取）；里面图片的缓存文件可能存在，但数据库没有“哪张图属于这条转发”的对应关系，无法离线还原。</div></div>`;
   } else {
     let lastDate = '';
     for (const it of items) {
@@ -458,12 +489,12 @@ function openForward(seg, msg) {
   openSheet('聊天记录', html, 'fwd-sheet');
   const body = $('#sheet-body');
   $$('.seg-img-wrap', body).forEach((el) => {
-    attachLongPress(el, () => ({ md5: el.dataset.img, file: el.dataset.file }));
+    attachLongPress(el, () => ({ md5: el.dataset.img, file: el.dataset.file, msgId: topMsgId }));
     el.addEventListener('click', () => {
       if (lpSuppressed()) return;
       const file = el.dataset.file;
       let idx = images.findIndex((x) => x.file === file);
-      if (idx < 0) { images.push({ file, caption: '', md5: el.dataset.img }); idx = images.length - 1; }
+      if (idx < 0) { images.push({ file, caption: '', md5: el.dataset.img, msgId: topMsgId }); idx = images.length - 1; }
       openLightbox(images, idx);
     });
   });
@@ -494,10 +525,14 @@ function updateLbFav() {
   b.textContent = img && isFav(img) ? '★ 已收藏' : '☆ 收藏';
 }
 
-function groupImages(list) {
+function groupTiles(list) {
   const map = new Map();
-  for (const img of list) { const k = img.md5 || img.file; if (!map.has(k)) map.set(k, []); map.get(k).push(img); }
-  return Array.from(map.values());
+  list.forEach((img, i) => {
+    const key = img.fwdKey || ('single:' + i);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(img);
+  });
+  return Array.from(map.entries()).map(([key, imgs]) => ({ key, imgs, fwd: !!imgs[0].fwdKey }));
 }
 
 function renderGallery() {
@@ -510,54 +545,253 @@ function renderGallery() {
     if (state.galleryFavOnly && !favs.has(favKey(i))) return false;
     return true;
   });
-  const groups = groupImages(flat);
+  const tiles = groupTiles(flat);
   const chips = [`<button class="chip ${state.gallerySender === 'all' ? 'active' : ''}" data-sender="all">全部 ${state.images.length}</button>`]
     .concat(Object.keys(cats).map((s) => `<button class="chip ${state.gallerySender === s ? 'active' : ''}" data-sender="${escAttr(s)}">${esc(s || '其他')} ${cats[s]}</button>`))
     .concat(`<button class="chip ${state.galleryFavOnly ? 'active' : ''}" data-favonly="1">★ 收藏</button>`);
-  let html = `<div class="gallery"><div class="gal-head"><span class="gal-title">共 ${groups.length} 组 · ${flat.length} 张</span>${chips.join('')}</div><div class="gal-grid">`;
-  groups.forEach((g, i) => {
-    const img = g[0]; const count = g.length;
-    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}"><img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt="" onerror="this.remove();this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;missing-txt&quot;>加载失败</span>')">
+  let html = `<div class="gallery"><div class="gal-head"><span class="gal-title">共 ${tiles.length} 格 · ${flat.length} 张</span>${chips.join('')}</div><div class="gal-grid">`;
+  tiles.forEach((t, i) => {
+    const img = t.imgs[0]; const count = t.imgs.length;
+    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}" data-msg="${escAttr(img.msgId || '')}">${t.fwd ? '<span class="fwd-stack-tag">转发</span>' : ''}<img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt="" onerror="this.remove();this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;missing-txt&quot;>加载失败</span>')">
       ${favs.has(favKey(img)) ? '<span class="fav-mark">★</span>' : ''}<span class="date-tag">${esc(fmtDate(img.ts).slice(5))}</span>${count > 1 ? `<span class="stack-badge">${count}</span>` : ''}</button>`;
   });
   html += '</div></div>';
-  if (!groups.length) html = `<div class="empty">没有可显示的图片</div>`;
+  if (!tiles.length) html = `<div class="empty">没有可显示的图片</div>`;
   view.innerHTML = html;
   $$('.chip', view).forEach((c) => c.addEventListener('click', () => {
     if (c.dataset.sender != null) { state.gallerySender = c.dataset.sender; state.galleryFavOnly = false; }
     else if (c.dataset.favonly) { state.galleryFavOnly = !state.galleryFavOnly; if (state.galleryFavOnly) state.gallerySender = 'all'; }
     renderGallery();
   }));
-  const lbList = groups.map((g) => ({ file: g[0].file, md5: g[0].md5, caption: g[0].caption + (g.length > 1 ? ` · 重复 ${g.length} 次` : ''), ts: g[0].ts }));
+  const flatLb = flat.map((x) => ({ file: x.file, md5: x.md5, msgId: x.msgId, caption: x.caption }));
   $$('.gal-cell', view).forEach((cell) => {
-    const i = parseInt(cell.dataset.idx, 10);
-    attachLongPress(cell, () => ({ md5: cell.dataset.md5, file: cell.dataset.file }));
-    cell.addEventListener('click', () => { if (lpSuppressed()) return; openLightbox(lbList, i); });
+    const i = parseInt(cell.dataset.idx, 10); const tile = tiles[i];
+    if (!tile) return;
+    attachLongPress(cell, () => ({ md5: tile.imgs[0].md5, file: tile.imgs[0].file, msgId: tile.imgs[0].msgId }));
+    cell.addEventListener('click', () => {
+      if (lpSuppressed()) return;
+      if (tile.imgs.length > 1) { openStackPopup(tile); return; }
+      const idx = flat.indexOf(tile.imgs[0]);
+      openLightbox(flatLb, idx < 0 ? 0 : idx);
+    });
   });
   requestAnimationFrame(updateJumpBtn);
 }
 
+function openStackPopup(tile) {
+  const imgs = tile.imgs;
+  const title = (imgs[0].fwdTitle || '聊天记录') + ` · ${imgs.length} 张`;
+  let html = `<div class="hint" style="margin-bottom:8px">同一条转发记录里的图片</div><div class="gal-grid">`;
+  imgs.forEach((img, i) => {
+    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}"><img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt=""><span class="date-tag">${esc(fmtDate(img.ts).slice(5))}</span></button>`;
+  });
+  html += '</div>';
+  openSheet(title, html);
+  const body = $('#sheet-body');
+  const list = imgs.map((x) => ({ file: x.file, md5: x.md5, msgId: x.msgId, caption: x.caption }));
+  $$('.gal-cell', body).forEach((cell) => {
+    const i = parseInt(cell.dataset.idx, 10);
+    attachLongPress(cell, () => ({ md5: imgs[i].md5, file: imgs[i].file, msgId: imgs[i].msgId }));
+    cell.addEventListener('click', () => { if (lpSuppressed()) return; openLightbox(list, i); });
+  });
+}
+
 /* ---------------- lightbox ---------------- */
+let lbState = { scale: 1, tx: 0, ty: 0, mode: null, startX: 0, startY: 0, lastX: 0, lastY: 0, startT: 0, lastT: 0, vel: 0, moved: false, pinch0: 1, s0: 1, tx0: 0, ty0: 0, mid0: { x: 0, y: 0 }, lastTap: 0, lastTapX: 0, lastTapY: 0, animating: false, dragOffset: 0, axis: null, stageLeft: 0, stageTop: 0, stageW: 0 };
+function lbStageEl() { return $('#lb-stage'); }
+function lbSize() { const st = lbStageEl(); return { w: st.clientWidth, h: st.clientHeight }; }
+function lbBase() {
+  const img = $('#lb-cur-img'); const { w, h } = lbSize();
+  const iw = img.clientWidth || 1, ih = img.clientHeight || 1;
+  return { left: (w - iw) / 2, top: (h - ih) / 2, w: iw, h: ih, sw: w, sh: h };
+}
+function lbClamp(tx, ty, s) {
+  if (s <= 1.001) return { tx: 0, ty: 0 };
+  const b = lbBase();
+  let nx = tx, ny = ty;
+  const visW = b.w * s, visH = b.h * s;
+  if (visW <= b.sw) nx = 0; else { const minX = b.sw - (b.left + visW), maxX = -b.left; nx = Math.min(maxX, Math.max(minX, nx)); }
+  if (visH <= b.sh) ny = 0; else { const minY = b.sh - (b.top + visH), maxY = -b.top; ny = Math.min(maxY, Math.max(minY, ny)); }
+  return { tx: nx, ty: ny };
+}
+function lbApplyZoom(animate) {
+  const img = $('#lb-cur-img'); if (!img) return;
+  img.style.transition = animate ? 'transform .18s ease' : 'none';
+  img.style.transform = lbState.scale <= 1.001 ? '' : `translate(${lbState.tx}px, ${lbState.ty}px) scale(${lbState.scale})`;
+}
+function lbResetZoom() {
+  lbState.scale = 1; lbState.tx = 0; lbState.ty = 0;
+  const img = $('#lb-cur-img'); if (img) { img.style.transition = 'none'; img.style.transform = ''; }
+}
+function lbSetTrack(offset, animate) {
+  const st = lbStageEl(); if (!st) return;
+  const w = st.clientWidth || 1; const slideW = w * 0.8;
+  const base = -slideW + (w - slideW) / 2;
+  const track = $('#lb-track');
+  track.style.transition = animate ? 'transform .22s ease' : 'none';
+  track.style.transform = `translateX(${base + offset}px)`;
+}
 function openLightbox(list, idx) {
-  state.lbList = list; state.lbIdx = idx || 0;
+  state.lbList = list || []; state.lbIdx = idx || 0;
   const lb = $('#lightbox'); const wasHidden = lb.classList.contains('hidden');
   lb.classList.remove('hidden');
   showLb();
-  if (wasHidden) overlayPush();
+  if (wasHidden) overlayPush('lightbox');
 }
 function showLb() {
-  const img = state.lbList[state.lbIdx]; if (!img) return;
-  $('#lb-img').src = mediaUrl(img.file);
+  const n = state.lbList.length; const img = state.lbList[state.lbIdx]; if (!img) return;
+  const set = (el, item) => { if (!el) return; if (item && item.file) { el.src = mediaUrl(item.file); el.style.visibility = 'visible'; } else { el.removeAttribute('src'); el.style.visibility = 'hidden'; } };
+  set($('#lb-cur-img'), img);
+  if (n > 1) { set($('#lb-prev-img'), state.lbList[(state.lbIdx - 1 + n) % n]); set($('#lb-next-img'), state.lbList[(state.lbIdx + 1) % n]); }
+  else { set($('#lb-prev-img'), null); set($('#lb-next-img'), null); }
+  lbResetZoom();
+  lbState.mode = null; lbState.animating = false; lbState.dragOffset = 0; lbState.axis = null; lbState.lastTap = 0;
+  lbSetTrack(0, false);
   $('#lb-caption').textContent = img.caption || '';
   updateLbFav();
-  $('#lb-prev').style.display = state.lbList.length > 1 ? '' : 'none';
-  $('#lb-next').style.display = state.lbList.length > 1 ? '' : 'none';
+  $('#lb-prev').style.display = n > 1 ? '' : 'none';
+  $('#lb-next').style.display = n > 1 ? '' : 'none';
 }
 function stepLightbox(d) {
   if ($('#lightbox').classList.contains('hidden') || !state.lbList.length) return;
-  state.lbIdx = (state.lbIdx + d + state.lbList.length) % state.lbList.length; showLb();
+  const n = state.lbList.length; if (n <= 1 || lbState.animating) return;
+  if (lbState.scale > 1.05) lbResetZoom();
+  lbState.animating = true;
+  const w = lbSize().w || 1;
+  lbSetTrack(d > 0 ? -w : w, true);
+  setTimeout(() => { state.lbIdx = (state.lbIdx + d + n) % n; showLb(); }, 230);
 }
-function closeLightbox() { overlayClose(); }
+function closeLightbox() { overlayClose('lightbox'); }
+
+function lbToggleZoom(px, py) {
+  const b = lbBase();
+  if (lbState.scale > 1.05) { lbResetZoom(); return; }
+  const s = 2.5;
+  const mx = (px - b.left - lbState.tx) / lbState.scale;
+  const my = (py - b.top - lbState.ty) / lbState.scale;
+  const c = lbClamp(px - b.left - mx * s, py - b.top - my * s, s);
+  lbState.scale = s; lbState.tx = c.tx; lbState.ty = c.ty;
+  lbApplyZoom(true);
+  setTimeout(() => { const img = $('#lb-cur-img'); if (img) img.style.transition = 'none'; }, 210);
+}
+
+function initLightboxGestures() {
+  const stage = lbStageEl(); if (!stage) return;
+  stage.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      lbState.mode = 'pinch';
+      const t1 = e.touches[0], t2 = e.touches[1];
+      lbState.pinch0 = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY) || 1;
+      const st = stage.getBoundingClientRect();
+      lbState.stageLeft = st.left; lbState.stageTop = st.top; lbState.stageW = st.width;
+      lbState.mid0 = { x: (t1.clientX + t2.clientX) / 2 - st.left, y: (t1.clientY + t2.clientY) / 2 - st.top };
+      lbState.s0 = lbState.scale; lbState.tx0 = lbState.tx; lbState.ty0 = lbState.ty;
+      lbState.moved = true; lbState.lastTap = 0;
+      return;
+    }
+    if (e.touches.length !== 1 || lbState.mode === 'pinch' || lbState.animating) return;
+    const t = e.touches[0]; const st = stage.getBoundingClientRect();
+    lbState.stageLeft = st.left; lbState.stageTop = st.top; lbState.stageW = st.width;
+    lbState.startX = t.clientX; lbState.startY = t.clientY;
+    lbState.lastX = t.clientX; lbState.lastY = t.clientY;
+    lbState.startT = Date.now(); lbState.lastT = lbState.startT;
+    lbState.vel = 0; lbState.moved = false; lbState.dragOffset = 0; lbState.axis = null;
+    lbState.mode = lbState.scale > 1.05 ? 'pan' : 'drag';
+    if (lbState.mode === 'pan') { lbState.tx0 = lbState.tx; lbState.ty0 = lbState.ty; }
+    const track = $('#lb-track'); if (track) track.style.transition = 'none';
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', (e) => {
+    if (e.touches.length >= 2 && lbState.mode === 'pinch') {
+      e.preventDefault();
+      const t1 = e.touches[0], t2 = e.touches[1];
+      const d = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY) || 1;
+      const mid = { x: (t1.clientX + t2.clientX) / 2 - lbState.stageLeft, y: (t1.clientY + t2.clientY) / 2 - lbState.stageTop };
+      const s1 = Math.min(5, Math.max(1, lbState.s0 * d / lbState.pinch0));
+      const b = lbBase();
+      const mx = (lbState.mid0.x - b.left - lbState.tx0) / lbState.s0;
+      const my = (lbState.mid0.y - b.top - lbState.ty0) / lbState.s0;
+      const c = lbClamp(mid.x - b.left - mx * s1, mid.y - b.top - my * s1, s1);
+      lbState.scale = s1; lbState.tx = c.tx; lbState.ty = c.ty;
+      lbApplyZoom(false);
+      lbState.moved = true;
+      return;
+    }
+    if (e.touches.length !== 1) return;
+    if (lbState.mode === 'pan') {
+      e.preventDefault();
+      const t = e.touches[0];
+      const dx = t.clientX - lbState.startX, dy = t.clientY - lbState.startY;
+      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) lbState.moved = true;
+      const c = lbClamp(lbState.tx0 + dx, lbState.ty0 + dy, lbState.scale);
+      lbState.tx = c.tx; lbState.ty = c.ty; lbApplyZoom(false);
+      return;
+    }
+    if (lbState.mode !== 'drag') return;
+    const t = e.touches[0];
+    const dx = t.clientX - lbState.startX, dy = t.clientY - lbState.startY;
+    if (!lbState.axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      lbState.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+      lbState.moved = true;
+    }
+    if (lbState.axis === 'x') {
+      e.preventDefault();
+      lbState.dragOffset = dx;
+      if (state.lbList.length > 1) lbSetTrack(dx, false);
+    }
+    const now = Date.now(); const dt = now - lbState.lastT;
+    if (dt > 0) lbState.vel = (t.clientX - lbState.lastX) / dt;
+    lbState.lastX = t.clientX; lbState.lastY = t.clientY; lbState.lastT = now;
+  }, { passive: false });
+
+  stage.addEventListener('touchend', (e) => {
+    if (lbState.mode === 'pinch') {
+      if (e.touches.length < 2) {
+        if (lbState.scale < 1.05) lbResetZoom(); else { const c = lbClamp(lbState.tx, lbState.ty, lbState.scale); lbState.tx = c.tx; lbState.ty = c.ty; lbApplyZoom(false); }
+        lbState.mode = e.touches.length ? 'ignore' : null;
+        lbState.moved = true;
+      }
+      return;
+    }
+    if (e.touches.length > 0) return;
+    const mode = lbState.mode; lbState.mode = null;
+    if (mode === 'drag' || mode === 'pan') {
+      const now = Date.now();
+      if (!lbState.moved && now - lbState.startT < 320) {
+        if (lbState.lastTap && now - lbState.lastTap < 340 && Math.abs(lbState.startX - lbState.lastTapX) < 36 && Math.abs(lbState.startY - lbState.lastTapY) < 36) {
+          lbState.lastTap = 0;
+          lbToggleZoom(lbState.startX - lbState.stageLeft, lbState.startY - lbState.stageTop);
+          if (mode === 'drag') { lbState.dragOffset = 0; if (state.lbList.length > 1) lbSetTrack(0, true); }
+          return;
+        }
+        lbState.lastTap = now; lbState.lastTapX = lbState.startX; lbState.lastTapY = lbState.startY;
+      } else {
+        lbState.lastTap = 0;
+      }
+      if (mode === 'drag') {
+        const n = state.lbList.length; const w = lbSize().w || 1;
+        const dx = lbState.dragOffset; const v = lbState.vel;
+        if (n > 1 && (Math.abs(dx) > w * 0.5 || Math.abs(v) > 0.5)) {
+          const dir = Math.abs(dx) > 8 ? (dx < 0 ? 1 : -1) : (v < 0 ? 1 : -1);
+          lbState.animating = true;
+          lbSetTrack(dir > 0 ? -w : w, true);
+          setTimeout(() => { state.lbIdx = (state.lbIdx + dir + n) % n; showLb(); }, 230);
+        } else {
+          lbState.dragOffset = 0;
+          if (n > 1) lbSetTrack(0, true);
+        }
+      }
+    }
+  }, { passive: true });
+
+  stage.addEventListener('touchcancel', () => {
+    if (lbState.mode === 'drag') { lbState.dragOffset = 0; if (state.lbList.length > 1) lbSetTrack(0, true); }
+    lbState.mode = null; lbState.moved = false;
+  }, { passive: true });
+
+  window.addEventListener('resize', () => { if (!$('#lightbox').classList.contains('hidden')) { lbResetZoom(); lbSetTrack(0, false); } });
+}
 
 /* ---------------- sheets ---------------- */
 function openSheet(title, html, cls) {
@@ -565,10 +799,11 @@ function openSheet(title, html, cls) {
   $('#sheet-body').innerHTML = html;
   $('#sheet-body').className = 'sheet-body' + (cls ? ' ' + cls : '');
   const wasHidden = $('#sheet').classList.contains('hidden');
+  $('#sheet').classList.toggle('over-lightbox', !$('#lightbox').classList.contains('hidden'));
   $('#sheet').classList.remove('hidden');
-  if (wasHidden) overlayPush();
+  if (wasHidden) overlayPush('sheet');
 }
-function closeSheet() { overlayClose(); }
+function closeSheet() { overlayClose('sheet'); }
 
 let FWD_LIST = [];
 function openProfileSheet() {
@@ -618,7 +853,7 @@ function openSettings() {
     </select></div>
     <div class="set-row"><div><div>同步撤回</div><div class="desc">源库里消失的消息在本机标记为“已撤回”；关闭则保留</div></div><div class="switch ${s.syncRetractions ? 'on' : ''}" data-toggle="syncRetractions"></div></div>
     <div class="set-row"><div><div>实验性：跨账号同群补齐</div><div class="desc">同群号不同账号之间自动合并缺失消息，并从其他账号归档补齐图片</div></div><div class="switch ${s.experimentalCrossSync !== false ? 'on' : ''}" data-toggle="experimentalCrossSync"></div></div>
-    <div class="set-row"><div><div>实验性：反向补 QQ 缓存</div><div class="desc">把归档图片写回 QQ 缓存目录（只补缺失、不删）；QQ 可能不认，默认关</div></div><div class="switch ${s.experimentalReverseCache ? 'on' : ''}" data-toggle="experimentalReverseCache"></div></div>
+
     <div class="log hidden" id="sync-log"></div>
   </div>
   <div class="set-group"><h4>外观主题</h4>
@@ -627,11 +862,12 @@ function openSettings() {
   </div>
   <div class="set-group"><h4>数据</h4>
     <div class="set-row"><div><div>导出当前群</div><div class="desc">图片 + 聊天记录打包为 .zip，顺序和时间不变</div></div><button class="btn secondary" id="export-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
-    <div class="set-row"><div><div>导入归档包</div><div class="desc">可导入其他账号或备份的 .zip</div></div><button class="btn secondary" id="import-btn">导入</button></div>
+    <div class="set-row"><div><div>导入归档包</div><div class="desc">可导入其他账号或备份的 .zip；同群号会自动跨账号补齐</div></div><button class="btn secondary" id="import-btn">导入</button></div>
+    <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">把归档图片写回 QQ 缓存目录（只补缺失、不删，保留原时间）；QQ 可能不认</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
     <div class="hint">账号 ${esc(state.active || '')} · 群 ${esc(state.gid || '')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 图片 ${state.images.length} 张<br>图片与记录只保存在 App 私有目录，相册里不会出现。</div>
   </div>
   <div class="set-group"><h4>关于/扩展</h4>
-    <div class="hint">合并转发已内嵌显示；视频、语音、文件、表情包在数据与代码里留了位置（占位），之后可直接接入。头像框字段已预留（frame），目前头像按 QQ 号在线获取缓存。</div>
+    <div class="hint">合并转发已内嵌显示（嵌套转发本地只有摘要）；视频会归档 QQ 已缓存的缩略图/视频（需在 QQ 里点开过），语音、文件、表情包暂为占位；头像框字段已预留（frame），头像按 QQ 号在线获取缓存。</div>
   </div>`;
   openSheet('设置', html);
   const body = $('#sheet-body');
@@ -649,6 +885,15 @@ function openSettings() {
   $('#import-btn', body).addEventListener('click', () => {
     if (window.QQVaultBridge && window.QQVaultBridge.importArchive) window.QQVaultBridge.importArchive();
     else toast('导入功能在 App 内可用（网页预览不支持）');
+  });
+  $('#reverse-btn', body).addEventListener('click', async () => {
+    const b = $('#reverse-btn', body);
+    if (b) { b.disabled = true; b.textContent = '处理中…'; }
+    try {
+      const r = await apiPost('/api/reverse-cache', {});
+      toast(r && r.ok ? `已补回 ${r.added || 0} 个 QQ 缓存文件` : ('补缓存失败: ' + ((r && r.error) || '未知错误')), 3000);
+    } catch (e) { toast('补缓存失败: ' + (e.message || e), 3000); }
+    if (b) { b.disabled = false; b.textContent = '补缓存'; }
   });
 }
 
