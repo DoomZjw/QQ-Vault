@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -38,7 +39,11 @@ final class ArchiveZip {
         if (index != null) { profile.put("uid", index.optString("uid", "")); profile.put("nickname", index.optString("nickname", "")); profile.put("avatar", index.optString("avatar", "avatars/" + uin + ".jpg")); }
 
         Set<String> files = new HashSet<>();
-        collectMedia(group.optJSONArray("messages"), files);
+        JSONArray expMsgs = group.optJSONArray("messages");
+        if (expMsgs != null) for (int i = 0; i < expMsgs.length(); i++) {
+            JSONObject em = expMsgs.optJSONObject(i);
+            if (em != null) collectMedia(em.optJSONArray("segments"), files);
+        }
         if (index != null) files.add(index.optString("avatar", "avatars/" + uin + ".jpg"));
         JSONArray mems = group.optJSONArray("members");
         if (mems != null) for (int i = 0; i < mems.length(); i++) { String a = mems.getJSONObject(i).optString("avatar", ""); if (!a.isEmpty()) files.add(a); }
@@ -91,6 +96,13 @@ final class ArchiveZip {
         return n;
     }
 
+    static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        File[] ch = f.listFiles();
+        if (ch != null) for (File c : ch) deleteTree(c);
+        f.delete();
+    }
+
     private static JSONArray itemsToSegs(JSONArray items) throws Exception {
         JSONArray all = new JSONArray();
         for (int i = 0; i < items.length(); i++) {
@@ -103,17 +115,30 @@ final class ArchiveZip {
 
     static JSONObject importFrom(Context ctx, InputStream is) throws Exception {
         Map<String, byte[]> entries = new HashMap<>();
+        Map<String, File> mediaFiles = new LinkedHashMap<>();
+        File tmpDir = new File(ctx.getFilesDir(), "import_tmp");
+        deleteTree(tmpDir); tmpDir.mkdirs();
         try (ZipInputStream z = new ZipInputStream(is)) {
             ZipEntry e;
             while ((e = z.getNextEntry()) != null) {
                 if (e.isDirectory()) continue;
                 String name = e.getName();
                 if (name.contains("..") || name.startsWith("/")) continue;
-                if (!(name.equals("manifest.json") || name.equals("profile.json") || name.equals("group.json") || name.startsWith("media/") || name.startsWith("avatars/"))) continue;
-                ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                byte[] buf = new byte[32768]; int n;
-                while ((n = z.read(buf)) > 0) bo.write(buf, 0, n);
-                entries.put(name, bo.toByteArray());
+                if (name.equals("manifest.json") || name.equals("profile.json") || name.equals("group.json")) {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    byte[] buf = new byte[32768]; int n;
+                    while ((n = z.read(buf)) > 0) bo.write(buf, 0, n);
+                    entries.put(name, bo.toByteArray());
+                } else if (name.startsWith("media/") || name.startsWith("avatars/")) {
+                    String base = name.substring(name.indexOf('/') + 1);
+                    if (base.isEmpty() || base.contains("/") || base.contains("..")) continue;
+                    File tf = new File(tmpDir, (name.startsWith("media/") ? "m_" : "a_") + base);
+                    try (FileOutputStream fo = new FileOutputStream(tf)) {
+                        byte[] buf = new byte[32768]; int n;
+                        while ((n = z.read(buf)) > 0) fo.write(buf, 0, n);
+                    }
+                    mediaFiles.put(name, tf);
+                }
             }
         }
         if (!entries.containsKey("group.json") || !entries.containsKey("profile.json")) throw new RuntimeException("不是有效的归档包");
@@ -131,15 +156,18 @@ final class ArchiveZip {
         File mediaDir = new File(prof, "media"); mediaDir.mkdirs();
         File avDir = new File(prof, "avatars"); avDir.mkdirs();
         File groupsDir = new File(prof, "groups"); groupsDir.mkdirs();
-        for (Map.Entry<String, byte[]> en : entries.entrySet()) {
+        for (Map.Entry<String, File> en : mediaFiles.entrySet()) {
             String name = en.getKey();
-            if (name.startsWith("media/") || name.startsWith("avatars/")) {
-                String base = name.substring(name.indexOf('/') + 1);
-                if (base.contains("/") || base.contains("..")) continue;
-                File dst = new File(name.startsWith("media/") ? mediaDir : avDir, base);
-                try (FileOutputStream fo = new FileOutputStream(dst)) { fo.write(en.getValue()); }
+            String base = name.substring(name.indexOf('/') + 1);
+            File dst = new File(name.startsWith("media/") ? mediaDir : avDir, base);
+            if (!en.getValue().renameTo(dst)) {
+                try (FileInputStream fi = new FileInputStream(en.getValue()); FileOutputStream fo = new FileOutputStream(dst)) {
+                    byte[] buf = new byte[32768]; int n;
+                    while ((n = fi.read(buf)) > 0) fo.write(buf, 0, n);
+                }
             }
         }
+        deleteTree(tmpDir);
         // merge group
         File gf = new File(groupsDir, gid + ".json");
         JSONObject old = SyncEngine.readJson(gf);
