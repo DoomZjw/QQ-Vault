@@ -377,6 +377,57 @@ final class QqParser {
         return res;
     }
 
+    /** Collect image md5s referenced by every QQ chat table (all groups + private/discuss etc.) so cache files used elsewhere can be excluded from nested inference. */
+    static java.util.Set<String> collectAllReferencedImageMd5s(File plainDir) throws Exception {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        SQLiteDatabase nt = null;
+        try {
+            nt = SQLiteDatabase.openDatabase(new File(plainDir, "nt_msg.db").getPath(), null, SQLiteDatabase.OPEN_READONLY);
+            for (String table : new String[]{"group_msg_table", "c2c_msg_table", "c2c_temp_msg_table", "discuss_msg_table", "dataline_msg_table"}) {
+                Cursor c = null;
+                try {
+                    c = nt.rawQuery("select \"40800\",\"40900\" from \"" + table + "\"", null);
+                    while (c.moveToNext()) {
+                        try {
+                            byte[] blob = c.isNull(0) ? null : c.getBlob(0);
+                            byte[] fwd = c.isNull(1) ? null : c.getBlob(1);
+                            collectMsgImages(blob, fwd, out);
+                        } catch (Exception ignored) {}
+                    }
+                } catch (Exception ignored) {
+                } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
+            }
+        } finally { if (nt != null) try { nt.close(); } catch (Exception ignored) {} }
+        return out;
+    }
+
+    private static void collectMsgImages(byte[] blob, byte[] fwd, java.util.Set<String> out) {
+        try {
+            if (blob != null && blob.length > 0) {
+                for (ProtoReader.Field f : ProtoReader.parse(blob)) {
+                    if (f.num == 40800 && f.b != null) collectContentImages(ProtoReader.parse(f.b), out);
+                }
+            }
+            if (fwd != null && fwd.length > 0) {
+                for (ProtoReader.Field outer : ProtoReader.parse(fwd)) {
+                    if (outer.num != 40900 || outer.b == null) continue;
+                    for (ProtoReader.Field k : ProtoReader.parse(outer.b)) {
+                        if (k.num == 40800 && k.b != null) collectContentImages(ProtoReader.parse(k.b), out);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static void collectContentImages(java.util.List<ProtoReader.Field> fields, java.util.Set<String> out) {
+        long ct = 0; byte[] md5 = null;
+        for (ProtoReader.Field f : fields) {
+            if (f.num == 45002) ct = f.v;
+            else if (f.num == 45406 && f.b != null) md5 = f.b;
+        }
+        if (ct == 2 && md5 != null && md5.length > 0) out.add(hex(md5));
+    }
+
     /** After media copy: mark segments ok if the vault has the file. */
     static void applyMedia(JSONArray messages, File mediaDir, Map<String, String> qualityMap) throws Exception {
         for (int i = 0; i < messages.length(); i++) {

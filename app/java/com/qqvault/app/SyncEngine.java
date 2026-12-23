@@ -431,7 +431,7 @@ final class SyncEngine {
                     if (!targets.isEmpty()) {
                         if (chatImgCache == null) {
                             chatImgCache = listChatImgCache(ctx, appUid, filesDir);
-                            refChatImg = referencedChatImgNames(ctx, res);
+                            refChatImg = referencedChatImgNames(ctx, res, snap.plainDir);
                         }
                         int rangeH = Math.max(0, Math.min(72, settings.optInt("inferNestedRangeHours", 0)));
                         phase = "补嵌套转发图片（时间范围 ±" + rangeH + " 小时）";
@@ -890,11 +890,14 @@ final class SyncEngine {
         return out;
     }
 
-    static Set<String> referencedChatImgNames(Context ctx, QqParser.Result res) throws Exception {
+    static Set<String> referencedChatImgNames(Context ctx, QqParser.Result res, File plainDir) throws Exception {
         Set<String> names = new HashSet<>();
         for (QqParser.MediaRef r : res.media.values()) {
             if (!r.video && r.md5 != null && !r.md5.isEmpty()) names.add(CacheName.cacheName("chatimg", r.md5.toUpperCase()));
         }
+        try {
+            for (String md5 : QqParser.collectAllReferencedImageMd5s(plainDir)) names.add(CacheName.cacheName("chatimg", md5.toUpperCase()));
+        } catch (Exception ignored) {}
         File[] pdirs = new File(vault(ctx), "profiles").listFiles();
         if (pdirs != null) for (File pd : pdirs) {
             File[] gfs = new File(pd, "groups").listFiles();
@@ -941,6 +944,8 @@ final class SyncEngine {
         sb.append("V=").append(shEscape(mediaDir.getAbsolutePath())).append("\n");
         sb.append("cpin() { src=\"$1\"; ti=\"$2\"; tt=\"$3\"; nm=\"$4\"; md5=$(md5sum \"$src\" 2>/dev/null | cut -d' ' -f1); [ -n \"$md5\" ] || return; cp -f \"$src\" \"$V/$md5.infer\" 2>/dev/null && chown ").append(appUid).append(":").append(appUid).append(" \"$V/$md5.infer\" 2>/dev/null; chmod 644 \"$V/$md5.infer\" 2>/dev/null; echo \"INF|$ti|$md5|$tt|$nm\"; }\n");
         int total = 0;
+        int available = 0;
+        for (CacheFile cf : cache) if (!usedCache.contains(cf.name) && !refNames.contains(cf.name)) available++;
         for (int ti = 0; ti < targets.size(); ti++) {
             NestedTarget t = targets.get(ti);
             if (t.ts <= 0 && t.topTs <= 0) continue;
@@ -954,8 +959,8 @@ final class SyncEngine {
             }
         }
         sb.append("echo INFER_DONE\n");
-        if (total == 0) { log("嵌套推断: 时间范围 ±" + (rangeSec / 3600) + " 小时，未匹配到缓存图"); return; }
-        log("嵌套推断: 时间范围 ±" + (rangeSec / 3600) + " 小时，候选 " + total + " 张");
+        if (total == 0) { log("嵌套推断: 时间范围 ±" + (rangeSec / 3600) + " 小时，未引用 chatimg 可用 " + available + " 张，未匹配到缓存图"); return; }
+        log("嵌套推断: 时间范围 ±" + (rangeSec / 3600) + " 小时，未引用 chatimg 可用 " + available + " 张，候选 " + total + " 张");
         File script = new File(filesDir, "scripts/infer_nested.sh");
         writeText(script, sb.toString());
         String out = runRoot(script.getAbsolutePath(), filesDir);
