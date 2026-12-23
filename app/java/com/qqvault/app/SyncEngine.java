@@ -47,6 +47,18 @@ final class SyncEngine {
         if (LOG.size() > 400) LOG.remove(0);
     }
 
+    static boolean DEBUG_LOG = false;
+    static void dlog(String s) { if (DEBUG_LOG) log(s); }
+
+    static String readSidecarQuality(File mediaDir, String destName) {
+        File qf = new File(mediaDir, destName + ".q");
+        if (!qf.isFile()) return null;
+        try {
+            String q = new String(SqlCipherDecrypt.readAll(qf), StandardCharsets.UTF_8).trim();
+            return q.isEmpty() ? null : q;
+        } catch (Exception e) { return null; }
+    }
+
     static String readText(File f) { try { return new String(SqlCipherDecrypt.readAll(f), StandardCharsets.UTF_8); } catch (Exception e) { return null; } }
     static void writeText(File f, String s) throws Exception {
         File p = f.getParentFile(); if (p != null) p.mkdirs();
@@ -160,6 +172,11 @@ final class SyncEngine {
         } catch (Throwable t) {
             lastError = String.valueOf(t.getMessage() == null ? t : t.getMessage());
             log("失败: " + lastError);
+            if (DEBUG_LOG) {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                t.printStackTrace(new java.io.PrintWriter(sw));
+                log("DEBUG 堆栈: " + sw.toString().replace("\n", " | "));
+            }
         } finally {
             phase = "";
             // persist last sync log for troubleshooting
@@ -168,7 +185,9 @@ final class SyncEngine {
                 sb.append("time=").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date()))
                   .append(" error=").append(lastError == null ? "null" : lastError).append("\n");
                 synchronized (LOG) { for (String l : LOG) sb.append(l).append("\n"); }
-                writeText(new File(vault(ctx), "last-sync.log"), sb.toString());
+                String logText = sb.toString();
+                writeText(new File(vault(ctx), "last-sync.log"), logText);
+                if (DEBUG_LOG) appendDebugLog(ctx, "debug/sync-history.log", "\n===== " + new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " =====\n" + logText);
             } catch (Exception ignored) {}
             RUNNING.set(false);
         }
@@ -190,6 +209,7 @@ final class SyncEngine {
             settings.put("experimentalCrossSync", true);
             settings.put("inferNestedImages", false);
             settings.put("inferNestedRangeHours", 0);
+            settings.put("debugLog", false);
             writeText(settingsFile(ctx), settings.toString());
         }
         return settings;
@@ -259,6 +279,7 @@ final class SyncEngine {
         lastError = null; LOG.clear(); T0 = System.currentTimeMillis();
         try {
             JSONObject settings = ensureSettings(ctx);
+            DEBUG_LOG = settings.optBoolean("debugLog", false);
             Snap snap = prepare(ctx, settings);
             JSONObject out = new JSONObject();
             out.put("ok", true); out.put("uin", snap.id.uin);
@@ -275,6 +296,9 @@ final class SyncEngine {
     private static void syncInternal(Context ctx) throws Exception {
         File vault = vault(ctx);
         JSONObject settings = ensureSettings(ctx);
+        DEBUG_LOG = settings.optBoolean("debugLog", false);
+        dlog("DEBUG 平台: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ", Android " + android.os.Build.VERSION.RELEASE + " (SDK " + android.os.Build.VERSION.SDK_INT + ")");
+        dlog("DEBUG 设置: " + settings.toString());
         JSONObject profiles = ensureProfiles(ctx);
         Snap snap = prepare(ctx, settings);
         File filesDir = snap.filesDir, sync = snap.sync, scripts = snap.scripts;
@@ -318,24 +342,38 @@ final class SyncEngine {
         sb.append("  chown ").append(appUid).append(":").append(appUid).append(" \"$dest\" 2>/dev/null; chmod 644 \"$dest\"\n");
         sb.append("  echo \"$bestq\" > \"$dest.q\"\n");
         sb.append("  echo \"$md5\t$bestq\t$bestp\" >> \"$DONE\"\n}\n");
+        Map<String, String> preQuality = new HashMap<>();
+        int skippedBest = 0;
         for (QqParser.MediaRef r : res.media.values()) {
             if (ignoredMedia.contains(r.md5)) continue;
             if (!r.video) {
                 String destName = r.md5 + "." + r.ext;
+                File destFile = new File(mediaDir, destName);
+                String known = destFile.isFile() ? readSidecarQuality(mediaDir, destName) : null;
+                if ("raw".equals(known)) { preQuality.put(r.md5, "raw"); skippedBest++; continue; }
                 sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5));
                 for (String[] src : r.sources) appendSourceVariants(sb, src[0], src[1]);
                 sb.append("\n");
             } else {
                 String destName = r.md5 + ".mp4";
-                sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5));
-                if (!r.sources.isEmpty()) appendSourceVariants(sb, "video", r.sources.get(0)[1]);
-                sb.append("\n");
+                File destFile = new File(mediaDir, destName);
+                String knownV = destFile.isFile() ? readSidecarQuality(mediaDir, destName) : null;
+                if (!"video".equals(knownV)) {
+                    sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5));
+                    if (!r.sources.isEmpty()) appendSourceVariants(sb, "video", r.sources.get(0)[1]);
+                    sb.append("\n");
+                } else skippedBest++;
                 String thumbDest = r.md5 + "_thumb.png";
-                sb.append("copy_one ").append(shEscape(thumbDest)).append(" ").append(shEscape(r.md5 + "_thumb"));
-                if (r.sources.size() > 1) appendSourceVariants(sb, "thumb", r.sources.get(1)[1]);
-                sb.append("\n");
+                File thumbFile = new File(mediaDir, thumbDest);
+                String knownT = thumbFile.isFile() ? readSidecarQuality(mediaDir, thumbDest) : null;
+                if (knownT == null) {
+                    sb.append("copy_one ").append(shEscape(thumbDest)).append(" ").append(shEscape(r.md5 + "_thumb"));
+                    if (r.sources.size() > 1) appendSourceVariants(sb, "thumb", r.sources.get(1)[1]);
+                    sb.append("\n");
+                } else skippedBest++;
             }
         }
+        dlog("媒体检查: 已有最佳质量跳过 " + skippedBest + " 个，待检查/复制 " + (res.media.size() - skippedBest) + " 个");
         sb.append("restorecon -R \"$V/media\" 2>/dev/null || true\n");
         sb.append("echo MEDIA_DONE\n");
         writeText(sh2, sb.toString());
@@ -353,8 +391,12 @@ final class SyncEngine {
                 if (p.length >= 2) quality.put(p[0], p[1]);
             }
         }
+        for (Map.Entry<String, String> e : preQuality.entrySet()) if (!quality.containsKey(e.getKey())) quality.put(e.getKey(), e.getValue());
         File[] mf = mediaDir.listFiles();
         log("媒体完成表 " + quality.size() + " 条, 媒体目录文件数 " + (mf == null ? 0 : mf.length));
+        int qRaw = 0, qImg = 0, qThumb = 0, qOther = 0;
+        for (String qv : quality.values()) { if ("raw".equals(qv) || "video".equals(qv)) qRaw++; else if ("img".equals(qv)) qImg++; else if ("thumb".equals(qv)) qThumb++; else qOther++; }
+        dlog("DEBUG 媒体质量: raw/video=" + qRaw + ", img=" + qImg + ", thumb=" + qThumb + ", other=" + qOther);
 
         // avatars (best-effort)
         phase = "头像";
@@ -611,7 +653,9 @@ final class SyncEngine {
                         File of = om.get(md5);
                         if (of != null) {
                             File dst = new File(mediaDir, of.getName());
-                            try (InputStream in = new FileInputStream(of); FileOutputStream fo = new FileOutputStream(dst)) { byte[] b = new byte[32768]; int n; while ((n = in.read(b)) > 0) fo.write(b, 0, n); }
+                            ArchiveZip.copyInto(of, dst);
+                            String oq = ArchiveZip.sidecarValue(of);
+                            if (oq != null) ArchiveZip.writeSidecar(dst, oq);
                             own.put(md5, dst); cur = dst; break;
                         }
                     }
@@ -619,12 +663,26 @@ final class SyncEngine {
                 if (cur == null) {
                     for (Map<String, File> om : others) {
                         File of = om.get(md5 + "_thumb");
-                        if (of != null) { File dst = new File(mediaDir, of.getName()); try (InputStream in = new FileInputStream(of); FileOutputStream fo = new FileOutputStream(dst)) { byte[] b = new byte[32768]; int n; while ((n = in.read(b)) > 0) fo.write(b, 0, n); } own.put(md5 + "_thumb", dst); break; }
+                        if (of != null) { File dst = new File(mediaDir, of.getName()); ArchiveZip.copyInto(of, dst); own.put(md5 + "_thumb", dst); break; }
                     }
                 }
                 if (cur != null) {
+                    // upgrade from another account's archive if its quality marker is higher
+                    String curQ = ArchiveZip.sidecarValue(cur);
+                    if (curQ == null) curQ = s.optString("quality", "");
+                    for (Map<String, File> om : others) {
+                        File of = om.get(md5);
+                        if (of == null) continue;
+                        String oq = ArchiveZip.sidecarValue(of);
+                        if (oq == null || ArchiveZip.qualityRank(oq) <= ArchiveZip.qualityRank(curQ)) continue;
+                        ArchiveZip.copyInto(of, cur);
+                        ArchiveZip.writeSidecar(cur, oq);
+                        s.put("quality", oq);
+                        curQ = oq;
+                    }
                     s.put("status", "ok"); s.put("file", "media/" + cur.getName());
                     File th = own.get(md5 + "_thumb");
+                    if (th == null) for (Map<String, File> om : others) { File of = om.get(md5 + "_thumb"); if (of != null) { File dst = new File(mediaDir, of.getName()); ArchiveZip.copyInto(of, dst); own.put(md5 + "_thumb", dst); th = dst; break; } }
                     if (th != null) s.put("thumb", "media/" + th.getName());
                 } else if (!"deleted".equals(s.optString("status"))) {
                     s.remove("file"); s.remove("thumb"); s.put("status", "missing");
@@ -645,7 +703,9 @@ final class SyncEngine {
                             File of = om.get(md5);
                             if (of != null) {
                                 File dst = new File(mediaDir, of.getName());
-                                try (InputStream inS = new FileInputStream(of); FileOutputStream fo = new FileOutputStream(dst)) { byte[] b = new byte[32768]; int n; while ((n = inS.read(b)) > 0) fo.write(b, 0, n); }
+                                ArchiveZip.copyInto(of, dst);
+                                String oq = ArchiveZip.sidecarValue(of);
+                                if (oq != null) ArchiveZip.writeSidecar(dst, oq);
                                 own.put(md5, dst); cur = dst; break;
                             }
                         }
@@ -830,6 +890,19 @@ final class SyncEngine {
             if (idx != null && idxChanged) writeText(idxF, idx.toString());
         }
         return n;
+    }
+
+    static boolean debugEnabled(Context ctx) {
+        try { JSONObject s = readJson(settingsFile(ctx)); return s != null && s.optBoolean("debugLog", false); } catch (Exception e) { return false; }
+    }
+
+    static void appendDebugLog(Context ctx, String relPath, String text) throws Exception {
+        File f = new File(vault(ctx), relPath);
+        File p = f.getParentFile(); if (p != null) p.mkdirs();
+        String old = f.isFile() ? new String(SqlCipherDecrypt.readAll(f), StandardCharsets.UTF_8) : "";
+        String all = old + text;
+        if (all.length() > 300000) all = all.substring(all.length() - 300000);
+        writeText(f, all);
     }
 
     static final class CacheFile { long mtime; long size; String path; String name; }

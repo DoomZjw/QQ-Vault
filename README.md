@@ -23,10 +23,12 @@
 - 三套主题（QQ / 类原生 / Telegram），CSS 变量即可扩展新主题
 - 手动同步 + 定时后台同步（JobScheduler，可开关）
 - 同步读取指示：同步过程中顶部显示旋转加载动画、当前阶段（读取数据库、解密、解析、复制媒体、补嵌套图…）和最后一条日志，并带循环进度条；后台/自动同步也会通过 `/api/status` 显示
+- 同步提速：已有 raw/video 或视频封面质量标记且文件存在时，媒体检查直接在 Java 侧跳过该文件的 shell 探测；本机同步从约 10 秒降到约 1.1–2.1 秒（仍会完整读库、解密、解析，约 0.2 秒）
+- 调试日志开关：「调试日志」开启后，同步记录环境/设置/媒体质量统计/异常堆栈，并把每次同步追加到 `files/vault/debug/sync-history.log`；前端 JS 错误进 `client-errors.log`，Java 崩溃进 `crash.log`。设置里「导出调试日志」生成 zip（环境/版本/路径/设置/账号与群摘要 + last-sync.log + 上述日志）；含账号号与路径，不含聊天内容和数据库密钥
 - 「同步撤回」可开关：开启后源库消失的消息标记为已撤回，关闭则旧记录保留
 - 多账号（不同 QQ 号各自一个 profile 目录），可切换
-- 群归档导出/导入 `.zip`（消息 JSON + 媒体文件，顺序与时间戳不变）；导入后同样会自动跨账号检测补齐
-- **跨账号同群补齐**（实验性，默认开）：同群号的不同账号归档自动合并缺失消息/成员，并按 MD5 从另一个账号归档复制图片补齐；同步和导入归档时都会执行
+- 群归档导出/导入 `.zip`（消息 JSON + 媒体文件 + `media-index.json` 质量索引 + `sync-log.txt`，顺序与时间戳不变）；导入按 MD5 + 质量合并：缺失补、高画质升级（raw>img>thumb>inferred），**不会用低画质覆盖已有的高画质**；导入后同样会自动跨账号检测补齐
+- **跨账号同群补齐**（实验性，默认开）：同群号的不同账号归档自动合并缺失消息/成员，并按 MD5 从另一个账号归档复制图片补齐；同步和导入归档时都会执行；补齐时也读两边 `.q` 质量标记，只有对方画质更高才覆盖，并同步复制质量标记
 - **补回 QQ 缓存**（实验性按钮）：把归档图片按 QQ CRC64 缓存命名写回 QQ 缓存目录（只补缺失、不删，保留原消息时间）；QQ 是否识别不保证
 - 数据全部在 `/data/user/0/com.qqvault.app/files/vault/`，相册不可见
 
@@ -49,18 +51,18 @@
 3. 同步完成后即可浏览群聊；顶部「图墙 / 聊天」切换视图，顶部账号与群头像可切换。
 4. 图墙里点堆叠的转发格子会打开子图墙；长按图片有定位聊天/保存/删除；点开图片可左右滑、双击或双指缩放。
 5. 设置里可开自动同步、调整间隔、切换主题、重新选群、导出/导入归档、点「补缓存」写回 QQ 缓存。
-6. 调试：同步日志写在 App 私有目录 `files/vault/last-sync.log`（带各阶段耗时）；`am start -n com.qqvault.app/.MainActivity --ez sync true` 可在启动时直接触发一次同步。QQ 媒体目录优先用 `/data/media/0/Android/data/com.tencent.mobileqq/...`（应用挂载命名空间下通常只有这个路径可见），并保留 `/sdcard/Android/data/...` 回退。
+6. 调试：同步日志写在 App 私有目录 `files/vault/last-sync.log`（带各阶段耗时）；设置里打开「调试日志」后会记录详细日志并保留 `files/vault/debug/sync-history.log`，可用「导出调试日志」导出 zip 发给 AI 定位问题。`am start -n com.qqvault.app/.MainActivity --ez sync true` 可在启动时直接触发一次同步。QQ 媒体目录优先用 `/data/media/0/Android/data/com.tencent.mobileqq/...`（应用挂载命名空间下通常只有这个路径可见），并保留 `/sdcard/Android/data/...` 回退。
 
 ## 目录
 
 - `app/` Android 工程（不依赖 Gradle）
-  - `java/com/qqvault/app/`：`MainActivity`、`LocalServer`、`SyncEngine`、`SqlCipherDecrypt`、`ProtoReader`、`QqParser`、`ArchiveZip`、`SyncScheduler`、`AutoSyncJobService`、`ArchiveOps`、`MediaSaver`、`CacheName`
+  - `java/com/qqvault/app/`：`MainActivity`、`LocalServer`、`SyncEngine`、`SqlCipherDecrypt`、`ProtoReader`、`QqParser`、`ArchiveZip`、`DebugReport`、`SyncScheduler`、`AutoSyncJobService`、`ArchiveOps`、`MediaSaver`、`CacheName`
   - `assets/web/`：界面（HTML/CSS/JS）与主题
   - `res/`：清单资源
   - `build.sh`：手动 APK 构建脚本（JDK + Android SDK build-tools/platform）
 - `tools/extract_preview.py`：Python 参考解析器（开发/验证用，不进 APK）
 - `scripts/dev_server.py`：本地预览服务
-- `docs/DATA-MODEL.md`：数据格式；`docs/ARCHITECTURE.md`：架构与扩展点；`docs/TESTING.md`：测试与验证记录
+- `docs/DATA-MODEL.md`：数据格式；`docs/ARCHITECTURE.md`：架构与扩展点；`docs/TESTING.md`：测试与验证记录；`docs/AI-HANDOFF.md`：给其它 AI 的接手说明（访问方式、构建、改哪里）
 
 ## 构建
 
@@ -71,6 +73,17 @@ ANDROID_SDK=/opt/android-sdk bash app/build.sh
 ```
 
 APK 输出 `app/build/qqvault.apk`。（签名用的 `qqvault.keystore` 不入库；换机器更新安装需用它签名。）
+
+## 让其它 AI 接手/协作
+
+仓库在 GitHub 私有库 `https://github.com/DoomZjw/QQ-Vault`。其它 AI 要读/改，常见做法：
+
+1. **在 GitHub 加协作者**：Settings → Collaborators 添加另一个 GitHub 账号，对方 AI 用自己的 GitHub 凭据 clone / 开分支提交。
+2. **临时给 token**：生成只授权该仓库的 fine-grained PAT 给可信的 AI 运行环境（可随时撤销）。
+3. **改成公开仓库 / 公开镜像**：任何能联网的 AI 都能读；要写仍需写权限或 PR。仓库不入库 keystore、QQ 数据、数据库密钥；若公开前仍建议检查一遍历史里的个人路径/账号信息。
+4. **本机交接**：AI 运行在这台手机/主机上时，直接给它仓库路径 `<repo-dir>`（或导出的 zip），不需要 GitHub 权限；多人/多 AI 并行用分支避免互相覆盖。
+
+给外部 AI 的完整交接说明（构建命令、架构入口、UI/逻辑修改范围、隐私红线、验证清单）见 [docs/AI-HANDOFF.md](docs/AI-HANDOFF.md)。建议前端 AI 只改 `app/assets/web/`、逻辑 AI 改 `app/java/`，各自开分支、改完跑构建并更新 `docs/TESTING.md`。
 
 ## 主题扩展
 

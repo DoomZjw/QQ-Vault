@@ -952,6 +952,7 @@ function openSettings() {
     </select></div>
     <div class="set-row"><div><div>同步撤回</div><div class="desc">源库里消失的消息在本机标记为“已撤回”；关闭则保留</div></div><div class="switch ${s.syncRetractions ? 'on' : ''}" data-toggle="syncRetractions"></div></div>
     <div class="set-row"><div><div>实验性：跨账号同群补齐</div><div class="desc">同群号不同账号之间自动合并缺失消息，并从其他账号归档补齐图片</div></div><div class="switch ${s.experimentalCrossSync !== false ? 'on' : ''}" data-toggle="experimentalCrossSync"></div></div>
+    <div class="set-row"><div><div>调试日志</div><div class="desc">记录详细同步日志、阶段耗时和前端错误，并在下方可导出；含账号号/路径，不含聊天内容和数据库密钥</div></div><div class="switch ${s.debugLog === true ? 'on' : ''}" data-toggle="debugLog"></div></div>
     <div class="set-row"><div><div>补嵌套聊天记录图</div><div class="desc">实验性：按嵌套转发/外层转发时间匹配 QQ 缓存图的修改时间（默认精确，可调范围）、可能错读、可能补不到；默认关，已有推断图需用下方按钮清理</div></div><div class="switch ${s.inferNestedImages === true ? 'on' : ''}" data-toggle="inferNestedImages"></div></div>
     ${s.inferNestedImages ? `<div class="set-row"><div><div>时间匹配范围</div><div class="desc" id="infer-range-label">${inferRangeLabel(s.inferNestedRangeHours || 0)}</div></div><input type="range" id="infer-range" min="0" max="72" step="1" value="${Number(s.inferNestedRangeHours || 0)}" style="width:42%;max-width:160px"></div>` : ''}
 
@@ -966,6 +967,7 @@ function openSettings() {
     <div class="set-row"><div><div>导入归档包</div><div class="desc">可导入其他账号或备份的 .zip；同群号会自动跨账号补齐</div></div><button class="btn secondary" id="import-btn">导入</button></div>
     <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">把归档图片写回 QQ 缓存目录（只补缺失、不删，保留原时间）；QQ 可能不认</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
     <div class="set-row"><div><div>删除全部嵌套推断图片</div><div class="desc">清理所有账号里由时间推断补入的嵌套转发图片（不影响正常图片与聊天文字）</div></div><button class="btn secondary" id="clean-infer-btn">清除</button></div>
+    <div class="set-row"><div><div>导出调试日志</div><div class="desc">打包环境信息、同步日志、调试历史与前端错误日志为 .zip</div></div><button class="btn secondary" id="debug-export-btn">导出</button></div>
     <div class="hint">账号 ${esc(state.active || '')} · 群 ${esc(state.gid || '')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 图片 ${state.images.length} 张<br>图片与记录只保存在 App 私有目录，相册里不会出现。</div>
   </div>
   <div class="set-group"><h4>关于/扩展</h4>
@@ -994,6 +996,10 @@ function openSettings() {
   $('#import-btn', body).addEventListener('click', () => {
     if (window.QQVaultBridge && window.QQVaultBridge.importArchive) window.QQVaultBridge.importArchive();
     else toast('导入功能在 App 内可用（网页预览不支持）');
+  });
+  $('#debug-export-btn', body).addEventListener('click', () => {
+    if (window.QQVaultBridge && window.QQVaultBridge.exportDebugLog) window.QQVaultBridge.exportDebugLog();
+    else toast('导出调试日志在 App 内可用（网页预览不支持）');
   });
   $('#clean-infer-btn', body).addEventListener('click', () => {
     const warn = `<div class="set-group"><div class="hint" style="white-space:normal;line-height:1.7">删除所有账号里由缓存时间推断补入的嵌套转发图片？<br>会移除推断图片和对应文件，正常聊天图片不受影响。之后可在同步时重新按严格时间补图。</div>
@@ -1153,3 +1159,11 @@ window.qqvaultReload = async function () {
     if (!$('#sheet').classList.contains('hidden')) openSettings();
   } catch (e) { toast('刷新失败: ' + (e.message || e)); }
 };
+
+/* report frontend errors to the app debug log (server records them only when debugLog is on) */
+window.addEventListener('error', function (e) {
+  try { fetch('/api/client-log', { method: 'POST', body: '[js error] ' + (e.message || '') + ' @ ' + (e.filename || '') + ':' + (e.lineno || 0) + ':' + (e.colno || 0) }).catch(function () {}); } catch (x) {}
+});
+window.addEventListener('unhandledrejection', function (e) {
+  try { const r = e.reason; fetch('/api/client-log', { method: 'POST', body: '[js rejection] ' + ((r && (r.stack || r.message)) || String(r)) }).catch(function () {}); } catch (x) {}
+});

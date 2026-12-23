@@ -25,10 +25,23 @@ public final class MainActivity extends Activity {
     private LocalServer server;
     private String pendingExportUin, pendingExportGid, pendingExportName;
     private boolean pendingImport = false;
-    private static final int REQ_EXPORT = 7101, REQ_IMPORT = 7102;
+    private static final int REQ_EXPORT = 7101, REQ_IMPORT = 7102, REQ_DEBUG = 7103;
+    private boolean pendingDebug = false;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        final Thread.UncaughtExceptionHandler prevCrash = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                if (SyncEngine.debugEnabled(MainActivity.this)) {
+                    java.io.StringWriter sw = new java.io.StringWriter();
+                    e.printStackTrace(new java.io.PrintWriter(sw));
+                    String ts = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+                    SyncEngine.appendDebugLog(MainActivity.this, "debug/crash.log", ts + " thread=" + t.getName() + "\n" + sw + "\n");
+                }
+            } catch (Exception ignored) {}
+            if (prevCrash != null) prevCrash.uncaughtException(t, e);
+        });
         ensureVault();
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
@@ -127,6 +140,20 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { toast("无法打开链接"); } });
         }
 
+        @JavascriptInterface public void exportDebugLog() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/zip");
+                    String name = "qqvault-debug-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(new java.util.Date()) + ".zip";
+                    i.putExtra(Intent.EXTRA_TITLE, name);
+                    pendingDebug = true;
+                    startActivityForResult(i, REQ_DEBUG);
+                } catch (Exception e) { toast("无法打开保存对话框"); }
+            });
+        }
+
         @JavascriptInterface public void importArchive() {
             runOnUiThread(() -> {
                 try {
@@ -146,7 +173,16 @@ public final class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (req == REQ_EXPORT) {
+        if (req == REQ_DEBUG) {
+            pendingDebug = false;
+            new Thread(() -> {
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    if (os == null) throw new RuntimeException("无法写入");
+                    DebugReport.write(MainActivity.this, os);
+                    runOnUiThread(() -> toast("调试日志已导出"));
+                } catch (Exception e) { runOnUiThread(() -> toast("导出调试日志失败: " + e.getMessage())); }
+            }, "qqv-debug").start();
+        } else if (req == REQ_EXPORT) {
             final String uin = pendingExportUin, gid = pendingExportGid;
             new Thread(() -> {
                 try (OutputStream os = getContentResolver().openOutputStream(uri)) {

@@ -153,6 +153,18 @@ final class LocalServer {
                 Thread t = new Thread(() -> SyncEngine.run(ctx), "qqv-sync"); t.setDaemon(true); t.start();
                 json(out, 200, "{\"started\":true}"); return;
             }
+            if ("/api/client-log".equals(path)) {
+                try {
+                    JSONObject st = SyncEngine.readJson(SyncEngine.settingsFile(ctx));
+                    if (st != null && st.optBoolean("debugLog", false)) {
+                        String msg = new String(body, StandardCharsets.UTF_8);
+                        if (msg.length() > 4000) msg = msg.substring(0, 4000);
+                        String ts = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+                        SyncEngine.appendDebugLog(ctx, "debug/client-errors.log", ts + " " + msg + "\n");
+                    }
+                } catch (Exception ignored) {}
+                json(out, 200, "{\"ok\":true}"); return;
+            }
             if ("/api/cleanup-inferred".equals(path)) {
                 JSONObject o = new JSONObject();
                 try { int n = SyncEngine.removeAllInferred(ctx); o.put("ok", true); o.put("removed", n); }

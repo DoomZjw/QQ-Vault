@@ -39,10 +39,15 @@ final class ArchiveZip {
         if (index != null) { profile.put("uid", index.optString("uid", "")); profile.put("nickname", index.optString("nickname", "")); profile.put("avatar", index.optString("avatar", "avatars/" + uin + ".jpg")); }
 
         Set<String> files = new HashSet<>();
+        JSONArray mediaIndex = new JSONArray();
+        Set<String> indexed = new HashSet<>();
         JSONArray expMsgs = group.optJSONArray("messages");
         if (expMsgs != null) for (int i = 0; i < expMsgs.length(); i++) {
             JSONObject em = expMsgs.optJSONObject(i);
-            if (em != null) collectMedia(em.optJSONArray("segments"), files);
+            if (em != null) {
+                collectMedia(em.optJSONArray("segments"), files);
+                collectMediaIndex(em.optJSONArray("segments"), prof, mediaIndex, indexed);
+            }
         }
         if (index != null) files.add(index.optString("avatar", "avatars/" + uin + ".jpg"));
         JSONArray mems = group.optJSONArray("members");
@@ -53,6 +58,11 @@ final class ArchiveZip {
             put(z, "manifest.json", manifest.toString());
             put(z, "profile.json", profile.toString());
             put(z, "group.json", group.toString());
+            JSONObject mi = new JSONObject();
+            mi.put("schema", 1); mi.put("files", mediaIndex);
+            put(z, "media-index.json", mi.toString());
+            File syncLog = new File(vault, "last-sync.log");
+            if (syncLog.isFile()) put(z, "sync-log.txt", new String(SqlCipherDecrypt.readAll(syncLog), StandardCharsets.UTF_8));
             for (String rel : files) {
                 if (rel == null || rel.isEmpty() || rel.contains("..") || rel.startsWith("/")) continue;
                 File f = new File(prof, rel);
@@ -68,6 +78,119 @@ final class ArchiveZip {
         z.putNextEntry(new ZipEntry(name));
         z.write(text.getBytes(StandardCharsets.UTF_8));
         z.closeEntry();
+    }
+
+    static int qualityRank(String q) {
+        if (q == null) return 0;
+        if ("raw".equals(q) || "video".equals(q)) return 3;
+        if ("img".equals(q) || "inferred".equals(q)) return 2;
+        if ("thumb".equals(q)) return 1;
+        return 0;
+    }
+
+    static String baseName(String path) {
+        int i = path.lastIndexOf('/');
+        return i >= 0 ? path.substring(i + 1) : path;
+    }
+
+    static String sidecarValue(File mediaFile) {
+        File qf = new File(mediaFile.getParentFile(), mediaFile.getName() + ".q");
+        if (!qf.isFile()) return null;
+        try {
+            String q = new String(SqlCipherDecrypt.readAll(qf), StandardCharsets.UTF_8).trim();
+            return q.isEmpty() ? null : q;
+        } catch (Exception e) { return null; }
+    }
+
+    static void writeSidecar(File mediaFile, String q) {
+        if (q == null || q.isEmpty()) return;
+        try { SyncEngine.writeText(new File(mediaFile.getParentFile(), mediaFile.getName() + ".q"), q); } catch (Exception ignored) {}
+    }
+
+    static void copyInto(File src, File dst) throws Exception {
+        try (FileInputStream fi = new FileInputStream(src); FileOutputStream fo = new FileOutputStream(dst)) {
+            byte[] buf = new byte[32768]; int n;
+            while ((n = fi.read(buf)) > 0) fo.write(buf, 0, n);
+        }
+    }
+
+    private static void collectMediaIndex(JSONArray segs, File prof, JSONArray out, Set<String> seen) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
+            String k = s.optString("k");
+            String file = s.optString("file", "");
+            if (file.startsWith("media/") && seen.add(file)) {
+                String q = s.optString("quality", "");
+                if (q.isEmpty() && "video".equals(k)) q = "video";
+                File mf = new File(prof, file);
+                if (q.isEmpty()) { String sc = sidecarValue(mf); if (sc != null) q = sc; }
+                JSONObject e = new JSONObject();
+                e.put("file", file); e.put("md5", s.optString("md5", "")); e.put("quality", q);
+                e.put("size", mf.isFile() ? mf.length() : 0); e.put("kind", k);
+                out.put(e);
+            }
+            String thumb = s.optString("thumb", "");
+            if (thumb.startsWith("media/") && seen.add(thumb)) {
+                File tf = new File(prof, thumb);
+                JSONObject e = new JSONObject();
+                e.put("file", thumb); e.put("md5", s.optString("md5", "") + "_thumb"); e.put("quality", "thumb");
+                e.put("size", tf.isFile() ? tf.length() : 0); e.put("kind", "thumb");
+                out.put(e);
+            }
+            JSONArray items = s.optJSONArray("items");
+            if (items != null) collectMediaIndex(itemsToSegs(items), prof, out, seen);
+            JSONArray inf = s.optJSONArray("inferred");
+            if (inf != null) for (int j = 0; j < inf.length(); j++) {
+                JSONObject in = inf.optJSONObject(j); if (in == null) continue;
+                String f = in.optString("file", "");
+                if (f.startsWith("media/") && seen.add(f)) {
+                    File mf = new File(prof, f);
+                    JSONObject e = new JSONObject();
+                    e.put("file", f); e.put("md5", in.optString("md5", "")); e.put("quality", "inferred");
+                    e.put("size", mf.isFile() ? mf.length() : 0); e.put("kind", "inferred");
+                    out.put(e);
+                }
+            }
+        }
+    }
+
+    static void collectQualityFromSegs(JSONArray segs, Map<String, String> out) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
+            String k = s.optString("k");
+            String file = s.optString("file", "");
+            if (file.startsWith("media/")) {
+                String q = s.optString("quality", "");
+                if (q.isEmpty() && "video".equals(k)) q = "video";
+                if (!q.isEmpty()) out.put(baseName(file), q);
+            }
+            String thumb = s.optString("thumb", "");
+            if (thumb.startsWith("media/")) out.put(baseName(thumb), "thumb");
+            JSONArray items = s.optJSONArray("items");
+            if (items != null) collectQualityFromSegs(itemsToSegs(items), out);
+            JSONArray inf = s.optJSONArray("inferred");
+            if (inf != null) for (int j = 0; j < inf.length(); j++) {
+                JSONObject in = inf.optJSONObject(j); if (in == null) continue;
+                String f = in.optString("file", "");
+                if (f.startsWith("media/")) out.put(baseName(f), "inferred");
+            }
+        }
+    }
+
+    private static void applyBestQuality(JSONArray segs, Map<String, String> bestQ) throws Exception {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
+            String file = s.optString("file", "");
+            if (file.startsWith("media/")) {
+                String q = bestQ.get(baseName(file));
+                if (q != null && qualityRank(q) > qualityRank(s.optString("quality", ""))) s.put("quality", q);
+            }
+            JSONArray items = s.optJSONArray("items");
+            if (items != null) applyBestQuality(itemsToSegs(items), bestQ);
+        }
     }
 
     private static void collectMedia(JSONArray segs, Set<String> files) throws Exception {
@@ -129,7 +252,7 @@ final class ArchiveZip {
                 if (e.isDirectory()) continue;
                 String name = e.getName();
                 if (name.contains("..") || name.startsWith("/")) continue;
-                if (name.equals("manifest.json") || name.equals("profile.json") || name.equals("group.json")) {
+                if (name.equals("manifest.json") || name.equals("profile.json") || name.equals("group.json") || name.equals("media-index.json")) {
                     ByteArrayOutputStream bo = new ByteArrayOutputStream();
                     byte[] buf = new byte[32768]; int n;
                     while ((n = z.read(buf)) > 0) bo.write(buf, 0, n);
@@ -161,21 +284,63 @@ final class ArchiveZip {
         File mediaDir = new File(prof, "media"); mediaDir.mkdirs();
         File avDir = new File(prof, "avatars"); avDir.mkdirs();
         File groupsDir = new File(prof, "groups"); groupsDir.mkdirs();
+        File gf = new File(groupsDir, gid + ".json");
+        JSONObject old = SyncEngine.readJson(gf);
+
+        Map<String, String> incomingQ = new HashMap<>();
+        collectQualityFromSegs(group.optJSONArray("messages"), incomingQ);
+        if (entries.containsKey("media-index.json")) {
+            try {
+                JSONObject mi = new JSONObject(new String(entries.get("media-index.json"), StandardCharsets.UTF_8));
+                JSONArray arr = mi.optJSONArray("files");
+                if (arr != null) for (int i = 0; i < arr.length(); i++) {
+                    JSONObject it = arr.optJSONObject(i); if (it == null) continue;
+                    String f = it.optString("file", ""); String q = it.optString("quality", "");
+                    if (f.startsWith("media/") && !q.isEmpty()) incomingQ.put(baseName(f), q);
+                }
+            } catch (Exception ignored) {}
+        }
+        Map<String, String> localQ = new HashMap<>();
+        if (old != null) collectQualityFromSegs(old.optJSONArray("messages"), localQ);
+        File[] qfs = mediaDir.listFiles();
+        if (qfs != null) for (File qf : qfs) {
+            if (!qf.isFile() || !qf.getName().endsWith(".q")) continue;
+            try {
+                String qv = new String(SqlCipherDecrypt.readAll(qf), StandardCharsets.UTF_8).trim();
+                if (!qv.isEmpty()) localQ.put(qf.getName().substring(0, qf.getName().length() - 2), qv);
+            } catch (Exception ignored) {}
+        }
         for (Map.Entry<String, File> en : mediaFiles.entrySet()) {
             String name = en.getKey();
             String base = name.substring(name.indexOf('/') + 1);
-            File dst = new File(name.startsWith("media/") ? mediaDir : avDir, base);
-            if (!en.getValue().renameTo(dst)) {
-                try (FileInputStream fi = new FileInputStream(en.getValue()); FileOutputStream fo = new FileOutputStream(dst)) {
-                    byte[] buf = new byte[32768]; int n;
-                    while ((n = fi.read(buf)) > 0) fo.write(buf, 0, n);
+            if (!name.startsWith("media/")) {
+                File dst = new File(avDir, base);
+                if (!en.getValue().renameTo(dst)) {
+                    try (FileInputStream fi = new FileInputStream(en.getValue()); FileOutputStream fo = new FileOutputStream(dst)) {
+                        byte[] buf = new byte[32768]; int n;
+                        while ((n = fi.read(buf)) > 0) fo.write(buf, 0, n);
+                    }
                 }
+                continue;
+            }
+            File dst = new File(mediaDir, base);
+            String inQ = incomingQ.get(base);
+            int inRank = qualityRank(inQ);
+            if (!dst.exists()) {
+                copyInto(en.getValue(), dst);
+                if (inQ != null && !inQ.isEmpty()) writeSidecar(dst, inQ);
+                if (inQ != null && !inQ.isEmpty()) localQ.put(base, inQ);
+            } else if (inRank > qualityRank(localQ.get(base))) {
+                // incoming is a better quality copy: replace (never downgrade an existing better file)
+                copyInto(en.getValue(), dst);
+                writeSidecar(dst, inQ);
+                localQ.put(base, inQ);
+            } else {
+                // keep existing file (same or higher quality)
             }
         }
         deleteTree(tmpDir);
         // merge group
-        File gf = new File(groupsDir, gid + ".json");
-        JSONObject old = SyncEngine.readJson(gf);
         if (old != null) {
             Map<String, JSONObject> byId = new HashMap<>();
             JSONArray merged = new JSONArray();
@@ -192,6 +357,15 @@ final class ArchiveZip {
             group.put("messages", SyncEngine.sortMessages(merged));
             if (group.optString("name", "").isEmpty()) group.put("name", old.optString("name", gid));
             if (group.optJSONArray("members") == null || group.optJSONArray("members").length() == 0) group.put("members", old.optJSONArray("members"));
+        }
+        Map<String, String> bestQ = new HashMap<>(localQ);
+        for (Map.Entry<String, String> e : incomingQ.entrySet()) {
+            String cur = bestQ.get(e.getKey());
+            if (qualityRank(e.getValue()) > qualityRank(cur)) bestQ.put(e.getKey(), e.getValue());
+        }
+        JSONArray bmsgs = group.optJSONArray("messages");
+        if (bmsgs != null) for (int bi = 0; bi < bmsgs.length(); bi++) {
+            JSONObject bm = bmsgs.optJSONObject(bi); if (bm != null) applyBestQuality(bm.optJSONArray("segments"), bestQ);
         }
         SyncEngine.writeText(gf, group.toString());
 
