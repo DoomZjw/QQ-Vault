@@ -1,12 +1,79 @@
-/* QQ 风格：浅灰蓝底、白气泡、蓝色强调 */
+/* QQ 风格：经典企鹅蓝渐变顶栏、QQ蓝尖角气泡、金色群主/薄荷管理员徽章、QQ 合并转发卡 */
 :root{
-  --bg:#f0f1f4; --panel:#ffffff; --text:#1a1a1a; --muted:#9a9aa0;
-  --accent:#0099ff; --accent-soft:rgba(0,153,255,.10);
-  --bubble-them:#ffffff; --bubble-text:#1a1a1a; --bubble-me:#95ec69; --bubble-me-text:#111111;
-  --top-bg:rgba(255,255,255,.92); --line:rgba(0,0,0,.07);
-  --radius:9px; --bubble-radius:9px;
+  --bg:#eef1f6; --panel:#ffffff; --panel-2:#f5f7fb; --text:#18191c; --muted:#8c93a0;
+  --accent:#0099ff; --accent-text:#ffffff; --accent-soft:rgba(0,153,255,.11);
+  --bubble-them:#ffffff; --bubble-text:#18191c;
+  --bubble-me:linear-gradient(135deg,#19a9ff 0%,#0091ff 100%); --bubble-me-text:#ffffff;
+  --top-bg:linear-gradient(135deg,#18b7ff 0%,#0099ff 58%,#0086f0 100%);
+  --top-text:#ffffff; --top-muted:rgba(255,255,255,.84); --top-line:transparent;
+  --sb-bg:#ffffff; --sb-banner-bg:linear-gradient(135deg,#18b7ff 0%,#0099ff 62%,#007be6 100%);
+  --sb-banner-text:#ffffff; --sb-active:rgba(0,153,255,.10); --sb-active-text:#0088ee;
+  --line:rgba(0,0,0,.07); --card-bg:#f4f6fa; --chip-bg:#ffffff;
+  --radius:10px; --bubble-radius:11px; --fab-radius:50%; --sheet-radius:16px;
+  --shadow-bubble:0 1px 2px rgba(15,35,65,.07);
 }
-.bubble{box-shadow:0 1px 1.5px rgba(0,0,0,.06)}
-.msg-name{font-size:11px}
-.msg-tag{font-size:10px}
-.date-sep span{background:rgba(0,0,0,.055)}
+body[data-mode="dark"]{
+  --bg:#0e1117; --panel:#171c26; --panel-2:#1e2431; --text:#e8edf5; --muted:#8b95a8;
+  --accent:#26a7ff; --accent-text:#ffffff; --accent-soft:rgba(38,167,255,.16);
+  --bubble-them:#1d2330; --bubble-text:#e8edf5;
+  --bubble-me:linear-gradient(135deg,#0f88e8 0%,#0070d6 100%); --bubble-me-text:#ffffff;
+  --top-bg:linear-gradient(135deg,#132136 0%,#101a2b 100%);
+  --top-text:#f0f5ff; --top-muted:rgba(210,225,248,.75); --top-line:rgba(255,255,255,.07);
+  --sb-bg:#141923; --sb-banner-bg:linear-gradient(135deg,#122947 0%,#0e1d34 100%);
+  --sb-banner-text:#f0f5ff; --sb-active:rgba(38,167,255,.16); --sb-active-text:#55bcff;
+  --line:rgba(255,255,255,.08); --card-bg:rgba(255,255,255,.06); --chip-bg:#1c222e;
+  --shadow-bubble:0 1px 3px rgba(0,0,0,.28);
+}
+
+/* QQ signature topbar & pill button */
+#topbar{box-shadow:0 2px 10px rgba(0,130,240,.16)}
+body[data-mode="dark"] #topbar{box-shadow:0 2px 10px rgba(0,0,0,.35)}
+.view-pill-btn{background:rgba(255,255,255,.22);color:#fff}
+.view-pill-btn:active{background:rgba(255,255,255,.34)}
+
+/* QQ signature left-accent active bar in sidebar */
+.sb-group-item,.sb-nav-item{border-radius:8px;position:relative}
+.sb-group-item.active::before,.sb-nav-item.active::before{
+  content:"";position:absolute;left:0;top:7px;bottom:7px;width:3.5px;border-radius:0 4px 4px 0;background:var(--accent);
+}
+.sb-banner{box-shadow:inset 0 -12px 24px rgba(0,0,0,.06)}
+
+/* QQ solid gradient role badges */
+.role-tag{border-radius:4px;padding:1px 6px;font-size:9.5px;color:#fff;letter-spacing:.02em}
+.role-tag.owner{background:linear-gradient(90deg,#ff9a00,#ffb703);color:#fff}
+.role-tag.admin{background:linear-gradient(90deg,#00c49a,#12d6ac);color:#fff}
+
+/* QQ classic speech bubble pointer tails on first/single message */
+.msg .bubble{border-radius:11px;padding:8px 12px}
+.msg.me .bubble{background:var(--bubble-me);color:var(--bubble-me-text)}
+.msg:not(.me).group-single .bubble::before,
+.msg:not(.me).group-start .bubble::before{
+  content:"";position:absolute;left:-6px;top:11px;width:0;height:0;
+  border-top:5px solid transparent;border-bottom:6px solid transparent;
+  border-right:7px solid var(--bubble-them);
+}
+.msg.me.group-single .bubble::before,
+.msg.me.group-start .bubble::before{
+  content:"";position:absolute;right:-6px;top:11px;width:0;height:0;
+  border-top:5px solid transparent;border-bottom:6px solid transparent;
+  border-left:7px solid #0896ff;
+}
+body[data-mode="dark"] .msg.me.group-single .bubble::before,
+body[data-mode="dark"] .msg.me.group-start .bubble::before{border-left-color:#077be0}
+.bubble.media-only::before{display:none !important}
+.bubble.media-only{background:transparent !important;box-shadow:none;padding:0}
+.bubble.media-only .seg-img{border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.14)}
+
+/* QQ forward card: crisp boxed card with classic bottom label strip */
+.fwd-card{
+  border-left:0;border:1px solid var(--line);background:var(--panel);color:var(--text);
+  border-radius:9px;padding:9px 11px 7px;box-shadow:0 1px 2px rgba(0,0,0,.04);
+}
+.msg.me .fwd-card{background:var(--panel);color:var(--text);border-color:rgba(255,255,255,.35)}
+.fwd-summary{color:var(--muted);font-size:11px;margin-top:7px;padding-top:5px;border-top:1px solid var(--line)}
+.msg.me .fwd-summary{color:var(--muted);border-top-color:var(--line)}
+
+/* Date pill & time tag */
+.date-sep span{background:rgba(0,0,0,.06);color:var(--muted);font-size:11px;border-radius:6px;padding:3px 10px}
+body[data-mode="dark"] .date-sep span{background:rgba(255,255,255,.07)}
+.msg-tag{font-size:10px;opacity:.85}

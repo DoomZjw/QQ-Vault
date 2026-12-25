@@ -1,15 +1,128 @@
-/* Telegram 风格：浅蓝灰底、白色/浅绿气泡、蓝色强调、圆角大一些 */
+/* Telegram 风格：钢蓝顶栏、经典底纹聊天画布、气泡内嵌右下角时间与双勾 ✓✓、七彩发送者昵称、底部弧角尾尖 */
 :root{
-  --bg:#e6ebf1; --panel:#ffffff; --text:#111111; --muted:#7f8a99;
-  --accent:#3390ec; --accent-soft:rgba(51,144,236,.12);
-  --bubble-them:#ffffff; --bubble-text:#111111; --bubble-me:#eeffde; --bubble-me-text:#111111;
-  --top-bg:rgba(255,255,255,.95); --line:rgba(0,0,0,.06);
-  --radius:12px; --bubble-radius:12px;
+  --bg:#cfe3c8; --panel:#ffffff; --panel-2:#f4f6f9; --text:#111418; --muted:#707d8b;
+  --accent:#3390ec; --accent-text:#ffffff; --accent-soft:rgba(51,144,236,.12);
+  --bubble-them:#ffffff; --bubble-text:#111418;
+  --bubble-me:#effdde; --bubble-me-text:#111418;
+  --top-bg:#517da2; --top-text:#ffffff; --top-muted:rgba(255,255,255,.78); --top-line:rgba(0,0,0,.08);
+  --sb-bg:#ffffff; --sb-banner-bg:#517da2; --sb-banner-text:#ffffff;
+  --sb-active:rgba(51,144,236,.11); --sb-active-text:#2481cc;
+  --line:rgba(0,0,0,.07); --card-bg:rgba(51,144,236,.08); --chip-bg:#ffffff;
+  --radius:14px; --bubble-radius:16px; --fab-radius:50%; --sheet-radius:16px;
+  --shadow-bubble:0 1px 2px rgba(24,54,48,.13);
+  --tg-tick:#4fae4e; --tg-time-them:#8d9aa7; --tg-time-me:#5ca856;
+  --peer-0:#e17076; --peer-1:#e0863a; --peer-2:#9a6cd4; --peer-3:#3fa34d;
+  --peer-4:#289eb3; --peer-5:#3388e6; --peer-6:#d65592;
 }
-body{background:linear-gradient(160deg,#dbe7f5 0%,#e9eff6 55%,#dfe8f2 100%)}
-.view{background-image:radial-gradient(rgba(51,144,236,.055) 1px, transparent 1px);background-size:14px 14px}
-.bubble{box-shadow:0 1px 2px rgba(0,0,0,.07)}
-.msg.me .bubble{background:var(--bubble-me)}
-.fwd-card{background:rgba(51,144,236,.06);border-left-color:var(--accent)}
-.msg.me .fwd-card{background:rgba(255,255,255,.45)}
-.msg-tag{color:var(--muted)}
+body[data-mode="dark"]{
+  --bg:#0e1621; --panel:#17212b; --panel-2:#1f2c3a; --text:#f5f7fa; --muted:#7f91a4;
+  --accent:#6ab2f2; --accent-text:#0e1621; --accent-soft:rgba(106,178,242,.15);
+  --bubble-them:#182533; --bubble-text:#f5f7fa;
+  --bubble-me:#2b5278; --bubble-me-text:#f5f7fa;
+  --top-bg:#17212b; --top-text:#f5f7fa; --top-muted:#7f91a4; --top-line:rgba(0,0,0,.35);
+  --sb-bg:#17212b; --sb-banner-bg:#1f2d3d; --sb-banner-text:#f5f7fa;
+  --sb-active:rgba(106,178,242,.14); --sb-active-text:#6ab2f2;
+  --line:rgba(255,255,255,.07); --card-bg:rgba(106,178,242,.12); --chip-bg:#182533;
+  --shadow-bubble:0 1px 2px rgba(0,0,0,.35);
+  --tg-tick:#7ec2ff; --tg-time-them:#7b8e9f; --tg-time-me:#9ec8ee;
+  --peer-0:#ff888e; --peer-1:#f7a75e; --peer-2:#c49bff; --peer-3:#7ad684;
+  --peer-4:#5fd3e6; --peer-5:#77b9ff; --peer-6:#f588bc;
+}
+
+/* Iconic Telegram botanical / night-star patterned chat wallpaper */
+body[data-view="chat"] .view{
+  background-color:var(--bg);
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cg fill='none' stroke='%232e5942' stroke-opacity='.09' stroke-width='1.5'%3E%3Ccircle cx='18' cy='20' r='6'/%3E%3Cpath d='M64 14l8 12-14 2z'/%3E%3Cpath d='M16 74c5-9 14-9 19 0'/%3E%3Crect x='64' y='62' width='12' height='12' rx='3' transform='rotate(18 70 68)'/%3E%3Ccircle cx='48' cy='46' r='2.5'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(155deg,#d8e8cf 0%,#c7dec7 48%,#b4d6cf 100%);
+  background-size:96px 96px, 100% 100%;
+}
+body[data-mode="dark"][data-view="chat"] .view{
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cg fill='none' stroke='%236ab2f2' stroke-opacity='.065' stroke-width='1.4'%3E%3Ccircle cx='18' cy='20' r='5'/%3E%3Cpath d='M64 14l8 12-14 2z'/%3E%3Cpath d='M16 74c5-9 14-9 19 0'/%3E%3Crect x='64' y='62' width='11' height='11' rx='3' transform='rotate(18 70 68)'/%3E%3Ccircle cx='48' cy='46' r='2'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(160deg,#0e1621 0%,#101c2a 100%);
+  background-size:96px 96px, 100% 100%;
+}
+body:not([data-view="chat"]) .view{background:var(--panel-2)}
+
+/* Telegram steel-blue header & pill button */
+.view-pill-btn{background:rgba(255,255,255,.18);color:#fff}
+.view-pill-btn:active{background:rgba(255,255,255,.3)}
+
+/* Telegram floating translucent date separator pill */
+.date-sep span{
+  background:rgba(24,42,60,.26);color:#ffffff;font-weight:600;font-size:11.5px;
+  padding:4px 12px;border-radius:999px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+}
+body[data-mode="dark"] .date-sep span{background:rgba(24,37,51,.78);color:#dbe7f3}
+
+/* Telegram 7-color deterministic sender names (inside bubble feel / crisp above bubble) */
+.msg-name{font-size:12.5px;font-weight:600;padding:0 4px}
+.msg[data-color="0"] .sender-label{color:var(--peer-0)}
+.msg[data-color="1"] .sender-label{color:var(--peer-1)}
+.msg[data-color="2"] .sender-label{color:var(--peer-2)}
+.msg[data-color="3"] .sender-label{color:var(--peer-3)}
+.msg[data-color="4"] .sender-label{color:var(--peer-4)}
+.msg[data-color="5"] .sender-label{color:var(--peer-5)}
+.msg[data-color="6"] .sender-label{color:var(--peer-6)}
+
+/* Telegram avatar aligns to BOTTOM of message group! */
+.msg{align-items:flex-end;margin:7px 0 2px}
+.msg.grouped{margin-top:2px}
+.msg.group-start .msg-avatar-wrap .avatar-wrap,
+.msg.group-mid .msg-avatar-wrap .avatar-wrap{visibility:hidden;height:0}
+.msg.group-end .msg-avatar-wrap .avatar-wrap{visibility:visible;height:40px}
+
+/* Telegram curved bottom-tail bubbles */
+.msg .bubble{border-radius:16px;padding:7px 11px 6px}
+.msg:not(.me).group-single .bubble,
+.msg:not(.me).group-end .bubble{border-bottom-left-radius:4px}
+.msg.me.group-single .bubble,
+.msg.me.group-end .bubble{border-bottom-right-radius:4px}
+
+.msg:not(.me).group-single .bubble::before,
+.msg:not(.me).group-end .bubble::before{
+  content:"";position:absolute;left:-7px;bottom:0;width:10px;height:13px;
+  background:radial-gradient(circle at 0 0, transparent 10px, var(--bubble-them) 10.5px);
+}
+.msg.me.group-single .bubble::before,
+.msg.me.group-end .bubble::before{
+  content:"";position:absolute;right:-7px;bottom:0;width:10px;height:13px;
+  background:radial-gradient(circle at 10px 0, transparent 10px, var(--bubble-me) 10.5px);
+}
+.bubble.media-only::before{display:none !important}
+
+/* Telegram #1 Signature: Inline timestamp + ✓✓ INSIDE bottom-right of bubble! */
+.msg-out-time{display:none}
+.msg-tag{margin-top:0;min-height:0}
+.msg-tag:empty{display:none}
+.msg-inline-meta{display:inline-flex;color:var(--tg-time-them);opacity:1;font-size:10.5px;margin:6px 0 -1px 10px}
+.msg.me .msg-inline-meta{color:var(--tg-time-me)}
+.msg.me .msg-status{color:var(--tg-tick)}
+
+/* Floating translucent time pill on pure media bubbles */
+.bubble.media-only{padding:3px;border-radius:14px !important;overflow:hidden}
+.bubble.media-only .seg-img{border-radius:11px}
+.bubble.media-only .msg-inline-meta{
+  position:absolute;right:9px;bottom:9px;float:none;margin:0;
+  background:rgba(0,0,0,.52);color:#fff !important;padding:2px 7px;border-radius:999px;
+  backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);z-index:3;
+}
+.bubble.media-only .msg-status{color:#fff !important}
+.bubble.media-only .seg-img-wrap .q{left:6px;right:auto;bottom:6px}
+
+/* Telegram tinted quote bar & forward card */
+.reply-quote{
+  border-left:3px solid var(--accent);background:var(--accent-soft);
+  color:var(--text);border-radius:6px;padding:4px 8px;font-size:12px;
+}
+.msg.me .reply-quote{background:rgba(79,174,78,.14);border-left-color:#4fae4e;color:var(--bubble-me-text)}
+body[data-mode="dark"] .msg.me .reply-quote{background:rgba(106,178,242,.18);border-left-color:#6ab2f2}
+.fwd-card{background:var(--accent-soft);border-left:3px solid var(--accent);border-radius:8px}
+.msg.me .fwd-card{background:rgba(79,174,78,.13);border-left-color:#4fae4e;color:var(--bubble-me-text)}
+body[data-mode="dark"] .msg.me .fwd-card{background:rgba(106,178,242,.16);border-left-color:#6ab2f2}
+.msg.me .bubble .text a{color:var(--accent)}
+
+/* Telegram clean flat sidebar rows */
+.sb-nav-item,.sb-group-item{border-radius:8px}
+.jump-bottom{background:var(--panel);color:var(--muted);box-shadow:0 2px 10px rgba(0,0,0,.2)}

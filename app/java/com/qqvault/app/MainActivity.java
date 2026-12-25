@@ -44,10 +44,14 @@ public final class MainActivity extends Activity {
         });
         ensureVault();
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.WHITE);
+        JSONObject initSt = SyncEngine.readJson(SyncEngine.settingsFile(this));
+        boolean initDark = initSt != null && initSt.optBoolean("darkMode", false);
+        root.setBackgroundColor(initDark ? Color.parseColor("#111318") : Color.parseColor("#f2f2f5"));
         web = new WebView(this);
+        web.setBackgroundColor(initDark ? Color.parseColor("#111318") : Color.parseColor("#f2f2f5"));
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        applySystemBars(initDark ? "#111318" : "#f2f2f5", !initDark);
         WebView.setWebContentsDebuggingEnabled(true);
         WebSettings ws = web.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -140,6 +144,22 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { toast("无法打开链接"); } });
         }
 
+        @JavascriptInterface public void copyText(String text) {
+            runOnUiThread(() -> {
+                try {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("QQVault", text == null ? "" : text));
+                        toast("已复制");
+                    }
+                } catch (Exception e) { toast("复制失败"); }
+            });
+        }
+
+        @JavascriptInterface public void setSystemBars(String bgHex, boolean lightIcons) {
+            runOnUiThread(() -> applySystemBars(bgHex, lightIcons));
+        }
+
         @JavascriptInterface public void exportDebugLog() {
             runOnUiThread(() -> {
                 try {
@@ -165,6 +185,24 @@ public final class MainActivity extends Activity {
                 } catch (Exception e) { toast("无法打开文件选择器"); }
             });
         }
+    }
+
+    private void applySystemBars(String bgHex, boolean lightIcons) {
+        try {
+            int color = Color.parseColor(bgHex);
+            android.view.Window w = getWindow();
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            w.setStatusBarColor(color);
+            w.setNavigationBarColor(color);
+            View decor = w.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            if (lightIcons) {
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            } else {
+                flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            }
+            decor.setSystemUiVisibility(flags);
+        } catch (Exception ignored) {}
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }

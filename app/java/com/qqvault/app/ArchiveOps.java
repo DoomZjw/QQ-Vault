@@ -18,12 +18,41 @@ final class ArchiveOps {
         if (msgs != null) for (int i = 0; i < msgs.length(); i++) walkDelete(msgs.getJSONObject(i).optJSONArray("segments"), md5, permanent);
         SyncEngine.writeText(gf, g.toString());
 
-        File mediaDir = new File(prof, "media");
-        File[] files = mediaDir.listFiles();
-        if (files != null) for (File f : files) {
-            String n = f.getName();
-            String base = n.contains(".") ? n.substring(0, n.indexOf('.')) : n;
-            if (base.equals(md5) || base.equals(md5 + "_thumb")) f.delete();
+        // For purge (global ignore), also mark deleted in other groups of this profile;
+        // for soft delete, keep physical media file if another group in this profile still uses it.
+        boolean usedElsewhere = false;
+        File[] allGroups = new File(prof, "groups").listFiles();
+        if (allGroups != null) for (File ogf : allGroups) {
+            if (!ogf.getName().endsWith(".json") || ogf.getName().equals(gid + ".json")) continue;
+            JSONObject og = SyncEngine.readJson(ogf);
+            if (og == null) continue;
+            JSONArray omsgs = og.optJSONArray("messages");
+            if (permanent) {
+                if (omsgs != null) {
+                    boolean ch = false;
+                    for (int i = 0; i < omsgs.length(); i++) {
+                        if (hasActiveMd5(omsgs.getJSONObject(i).optJSONArray("segments"), md5)) {
+                            walkDelete(omsgs.getJSONObject(i).optJSONArray("segments"), md5, true);
+                            ch = true;
+                        }
+                    }
+                    if (ch) SyncEngine.writeText(ogf, og.toString());
+                }
+            } else {
+                if (omsgs != null) for (int i = 0; i < omsgs.length(); i++) {
+                    if (hasActiveMd5(omsgs.getJSONObject(i).optJSONArray("segments"), md5)) { usedElsewhere = true; break; }
+                }
+            }
+        }
+
+        if (permanent || !usedElsewhere) {
+            File mediaDir = new File(prof, "media");
+            File[] files = mediaDir.listFiles();
+            if (files != null) for (File f : files) {
+                String n = f.getName();
+                String base = n.contains(".") ? n.substring(0, n.indexOf('.')) : n;
+                if (base.equals(md5) || base.equals(md5 + "_thumb")) f.delete();
+            }
         }
         if (permanent) {
             JSONObject st = SyncEngine.ensureSettings(ctx);
@@ -72,6 +101,25 @@ final class ArchiveOps {
                 }
             }
         }
+    }
+
+    private static boolean hasActiveMd5(JSONArray segs, String md5) throws Exception {
+        if (segs == null) return false;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.getJSONObject(i);
+            String k = s.optString("k");
+            if (("image".equals(k) || "video".equals(k)) && md5.equals(s.optString("md5")) && !"deleted".equals(s.optString("status"))) return true;
+            if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) if (hasActiveMd5(items.getJSONObject(j).optJSONArray("segments"), md5)) return true;
+                JSONArray inf = s.optJSONArray("inferred");
+                if (inf != null) for (int j = 0; j < inf.length(); j++) {
+                    JSONObject in = inf.getJSONObject(j);
+                    if (md5.equals(in.optString("md5")) && !"deleted".equals(in.optString("status"))) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static int countImages(JSONArray segs) throws Exception {

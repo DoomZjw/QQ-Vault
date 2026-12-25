@@ -587,7 +587,12 @@ final class SyncEngine {
     static File findMediaFile(File dir, String md5) {
         File[] fs = dir.listFiles();
         if (fs == null) return null;
-        for (File f : fs) { String n = f.getName(); if (n.equals(md5) || n.startsWith(md5 + ".")) return f; }
+        for (File f : fs) {
+            if (!f.isFile()) continue;
+            String n = f.getName();
+            if (n.endsWith(".q") || n.endsWith(".tmp")) continue;
+            if (n.equals(md5) || n.startsWith(md5 + ".")) return f;
+        }
         return null;
     }
 
@@ -629,7 +634,9 @@ final class SyncEngine {
         Map<String, File> m = new HashMap<>();
         File[] fs = dir.listFiles();
         if (fs != null) for (File f : fs) {
+            if (!f.isFile()) continue;
             String n = f.getName();
+            if (n.endsWith(".q") || n.endsWith(".tmp")) continue;
             int dot = n.indexOf('.');
             String base = dot > 0 ? n.substring(0, dot) : n;
             m.put(base, f);
@@ -1252,6 +1259,57 @@ final class SyncEngine {
             if (tmp.length() > 0) { dest.delete(); tmp.renameTo(dest); }
         } catch (Exception ignored) {
         } finally { if (c != null) c.disconnect(); }
+    }
+
+    static long dirBytes(File dir) {
+        if (dir == null || !dir.exists()) return 0;
+        if (dir.isFile()) return dir.length();
+        long sum = 0;
+        File[] ch = dir.listFiles();
+        if (ch != null) for (File c : ch) sum += dirBytes(c);
+        return sum;
+    }
+
+    static JSONObject vaultStats(Context ctx) throws Exception {
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        File vault = vault(ctx);
+        JSONArray profArr = new JSONArray();
+        long totalBytes = 0;
+        int totalMedia = 0;
+        File[] pdirs = new File(vault, "profiles").listFiles();
+        if (pdirs != null) for (File pd : pdirs) {
+            if (!pd.isDirectory()) continue;
+            long mediaBytes = 0; int mediaCount = 0;
+            File[] mfs = new File(pd, "media").listFiles();
+            if (mfs != null) for (File f : mfs) {
+                if (!f.isFile()) continue;
+                mediaBytes += f.length();
+                if (!f.getName().endsWith(".q") && !f.getName().endsWith(".tmp")) mediaCount++;
+            }
+            long avatarBytes = dirBytes(new File(pd, "avatars"));
+            long jsonBytes = dirBytes(new File(pd, "groups"));
+            File idxF = new File(pd, "index.json");
+            if (idxF.isFile()) jsonBytes += idxF.length();
+            long pTotal = mediaBytes + avatarBytes + jsonBytes;
+            totalBytes += pTotal;
+            totalMedia += mediaCount;
+            JSONObject po = new JSONObject();
+            po.put("uin", pd.getName());
+            po.put("mediaCount", mediaCount);
+            po.put("mediaBytes", mediaBytes);
+            po.put("avatarBytes", avatarBytes);
+            po.put("jsonBytes", jsonBytes);
+            po.put("totalBytes", pTotal);
+            profArr.put(po);
+        }
+        JSONObject st = readJson(settingsFile(ctx));
+        JSONArray ig = st == null ? null : st.optJSONArray("ignoredMedia");
+        out.put("totalBytes", totalBytes);
+        out.put("totalMedia", totalMedia);
+        out.put("ignoredCount", ig == null ? 0 : ig.length());
+        out.put("profiles", profArr);
+        return out;
     }
 
     static void deleteTree(File f) {

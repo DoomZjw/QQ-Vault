@@ -1,17 +1,89 @@
-/* 类原生（Material You）风格：暖白底、大圆角、紫色强调、无阴影卡片感 */
+/* 类原生 Material You (Material 3 Expressive)：色调层级、非对称胶囊聚合气泡、无阴影、方圆 FAB、拖动条 Sheet */
 :root{
-  --bg:#f7f4fb; --panel:#ffffff; --text:#1d1b20; --muted:#7c7480;
-  --accent:#6750a4; --accent-soft:rgba(103,80,164,.12);
-  --bubble-them:#ffffff; --bubble-text:#1d1b20; --bubble-me:#e8def8; --bubble-me-text:#1d1b20;
-  --top-bg:#f7f4fb; --line:rgba(0,0,0,.08);
-  --radius:16px; --bubble-radius:16px;
-  --font:Roboto,"Noto Sans CJK SC",system-ui,sans-serif;
+  --bg:#fef7ff; --panel:#f3edf7; --panel-2:#ece6f0; --text:#1d1b20; --muted:#625b71;
+  --accent:#6750a4; --accent-text:#ffffff; --accent-soft:#e8def8;
+  --bubble-them:#ece6f0; --bubble-text:#1d1b20;
+  --bubble-me:#6750a4; --bubble-me-text:#ffffff;
+  --top-bg:#f3edf7; --top-text:#1d1b20; --top-muted:#49454f; --top-line:transparent;
+  --sb-bg:#f7f2fa; --sb-banner-bg:#ece6f0; --sb-banner-text:#1d1b20;
+  --sb-active:#e8def8; --sb-active-text:#1d192b;
+  --line:rgba(73,69,79,.16); --card-bg:rgba(103,80,164,.07); --chip-bg:#fef7ff;
+  --radius:20px; --bubble-radius:22px; --fab-radius:16px; --sheet-radius:28px;
+  --shadow-bubble:none; --shadow-elev:0 8px 28px rgba(29,27,32,.16);
+  --font:Roboto,"Google Sans","Noto Sans CJK SC",system-ui,sans-serif;
 }
-.bubble{box-shadow:none;border:1px solid rgba(0,0,0,.05)}
+body[data-mode="dark"]{
+  --bg:#141218; --panel:#1d1b20; --panel-2:#2b2930; --text:#e6e0e9; --muted:#cac4d0;
+  --accent:#d0bcff; --accent-text:#381e72; --accent-soft:rgba(208,188,255,.16);
+  --bubble-them:#2b2930; --bubble-text:#e6e0e9;
+  --bubble-me:#4f378b; --bubble-me-text:#eaddff;
+  --top-bg:#1d1b20; --top-text:#e6e0e9; --top-muted:#cac4d0; --top-line:transparent;
+  --sb-bg:#1b1920; --sb-banner-bg:#25232a; --sb-banner-text:#e6e0e9;
+  --sb-active:#4a4458; --sb-active-text:#e8def8;
+  --line:rgba(202,196,208,.16); --card-bg:rgba(208,188,255,.09); --chip-bg:#1d1b20;
+  --shadow-bubble:none; --shadow-elev:0 10px 30px rgba(0,0,0,.45);
+}
+
+/* Material 3 flat tonal app bar & circular icon buttons */
+#topbar{padding-left:10px;padding-right:10px;border-bottom:0}
 .icon-btn{border-radius:999px}
-.icon-btn:active{background:var(--accent-soft)}
-.date-sep span{background:transparent;color:var(--muted);font-size:11px}
-.msg-name{font-size:11px;color:var(--muted)}
-.fwd-card{border-left:0;border:1px solid rgba(0,0,0,.07);border-radius:12px;background:rgba(103,80,164,.05)}
-.msg.me .fwd-card{background:rgba(255,255,255,.55)}
-.seg-img,.seg-img-wrap{border-radius:12px}
+.view-pill-btn{background:var(--accent-soft);color:var(--sb-active-text);padding:0 14px;height:32px}
+.sb-icon-btn{background:var(--accent-soft);color:var(--accent)}
+
+/* Material 3 pill-shaped navigation drawer items */
+.sidebar{border-radius:0 24px 24px 0}
+@media (min-width:860px){.sidebar{border-radius:0}}
+.sb-banner{border-bottom:1px solid var(--line)}
+.sb-nav-item,.sb-group-item{border-radius:999px;padding-left:16px;padding-right:16px}
+.sb-foot-btn{border-radius:999px}
+.sb-theme-pill{border-radius:999px}
+.btn{border-radius:999px;padding:8px 18px}
+
+/* Material 3 Expressive Asymmetric Clustered Bubbles (Google Messages style) */
+.msg{margin:9px 0 2px}
+.msg.grouped{margin-top:2px}
+.msg .bubble{box-shadow:none;padding:9px 14px;border-radius:22px}
+.msg:not(.me).group-start .bubble{border-radius:22px 22px 22px 5px}
+.msg:not(.me).group-mid .bubble{border-radius:5px 22px 22px 5px}
+.msg:not(.me).group-end .bubble{border-radius:5px 22px 22px 22px}
+.msg.me.group-start .bubble{border-radius:22px 22px 5px 22px}
+.msg.me.group-mid .bubble{border-radius:22px 5px 5px 22px}
+.msg.me.group-end .bubble{border-radius:22px 5px 22px 22px}
+
+.bubble.media-only{padding:3px;border-radius:20px !important;background:transparent !important}
+.seg-img,.seg-img-wrap{border-radius:18px}
+.gal-cell{border-radius:14px}
+
+/* M3 tonal role tags & date separator */
+.role-tag{border-radius:999px;padding:1px 7px;font-weight:500}
+.role-tag.owner{background:var(--accent-soft);color:var(--accent)}
+.role-tag.admin{background:rgba(98,91,113,.15);color:var(--muted)}
+.date-sep span{background:transparent;color:var(--muted);font-weight:600;letter-spacing:.03em;font-size:11.5px}
+
+/* M3 tonal forward card (no left strip, large corners) */
+.fwd-card{border-left:0;border:1px solid var(--line);border-radius:18px;background:var(--panel);padding:10px 12px}
+.msg.me .fwd-card{background:rgba(255,255,255,.16);border-color:rgba(255,255,255,.24)}
+.reply-quote{border-left:0;border-radius:12px;background:var(--card-bg);padding:5px 10px}
+
+/* M3 Squircle FAB */
+.jump-bottom{
+  width:48px;height:48px;border-radius:16px;
+  background:var(--accent-soft);color:var(--sb-active-text);
+  border:0;box-shadow:0 3px 10px rgba(0,0,0,.18);
+}
+
+/* M3 Bottom Sheet with drag handle */
+.sheet-handle{display:flex}
+.sheet-head{border-bottom:0;padding-top:6px}
+.set-card{border-radius:20px;border:0;background:var(--panel-2)}
+.menu-btn{border-radius:999px}
+
+/* M3 Expressive Switch */
+.switch{width:50px;height:30px;border:2px solid var(--muted);background:var(--panel-2)}
+.switch::after{width:16px;height:16px;top:5px;left:5px;background:var(--muted);box-shadow:none}
+.switch.on{border-color:var(--accent);background:var(--accent)}
+.switch.on::after{width:22px;height:22px;top:2px;left:2px;transform:translateX(20px);background:var(--accent-text)}
+
+/* M3 Filter Chips */
+.chip{border-radius:9px;padding:5px 12px}
+.chip.active{background:var(--accent-soft);color:var(--sb-active-text);border-color:transparent}

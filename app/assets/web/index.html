@@ -7,40 +7,144 @@
 <link rel="stylesheet" href="style.css">
 <link id="theme-css" rel="stylesheet" href="themes/qq.css">
 </head>
-<body data-view="chat">
+<body data-view="chat" data-theme="qq" data-mode="light">
 <div id="app">
-  <header id="topbar">
-    <button id="profile-btn" class="top-item" aria-label="切换账号">
-      <span class="avatar-wrap sm" id="profile-avatar-wrap"></span>
-      <span class="top-text"><span id="profile-name">加载中…</span><small id="profile-uin"></small></span>
-    </button>
-    <button id="group-btn" class="top-item grow" aria-label="切换群聊">
-      <span class="avatar-wrap sm" id="group-avatar-wrap"></span>
-      <span class="top-text"><span id="group-name">—</span><small id="group-meta"></small></span>
-    </button>
-    <div class="top-actions">
-      <button id="view-toggle" class="icon-btn" aria-label="切换视图">图墙</button>
-      <button id="settings-btn" class="icon-btn" aria-label="设置"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="sidebar" class="sidebar" aria-label="侧边导航">
+    <div class="sb-banner">
+      <div class="sb-banner-top">
+        <button id="sb-account-toggle" class="sb-profile-btn" aria-label="切换账号">
+          <span class="avatar-wrap md" id="profile-avatar-wrap"></span>
+          <span class="sb-profile-info">
+            <span class="sb-profile-name-row">
+              <b id="profile-name">加载中…</b>
+              <svg class="sb-chevron" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+            </span>
+            <small id="profile-uin"></small>
+          </span>
+        </button>
+        <button id="dark-toggle" class="sb-icon-btn" aria-label="切换深色模式" title="深色模式">
+          <svg class="ic-moon" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="ic-sun" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+        </button>
+      </div>
+      <div id="sb-account-list" class="sb-account-list hidden"></div>
     </div>
-  </header>
-  <main id="view" class="view"></main>
-  <button id="jump-bottom" class="jump-bottom hidden" aria-label="回到底部">↓</button>
+
+    <div class="sb-scroll">
+      <nav class="sb-nav" aria-label="视图切换">
+        <button class="sb-nav-item active" data-nav="chat">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          <span>聊天记录</span>
+          <em class="sb-badge" id="nav-badge-chat"></em>
+        </button>
+        <button class="sb-nav-item" data-nav="gallery">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>媒体图墙</span>
+          <em class="sb-badge" id="nav-badge-gallery"></em>
+        </button>
+        <button class="sb-nav-item" data-nav="members">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>群成员</span>
+          <em class="sb-badge" id="nav-badge-members"></em>
+        </button>
+      </nav>
+
+      <div class="sb-section-head">
+        <span>已归档群聊</span>
+        <button id="sb-pick-groups" class="sb-mini-link">选群</button>
+      </div>
+      <div id="sb-group-filter-wrap" class="sb-group-filter hidden">
+        <input id="sb-group-filter" type="search" placeholder="筛选群名或群号…">
+      </div>
+      <div id="sb-groups" class="sb-groups"></div>
+    </div>
+
+    <div class="sb-footer">
+      <div class="sb-theme-strip" id="sb-theme-strip" aria-label="快捷切换主题"></div>
+      <div class="sb-footer-actions">
+        <button id="sb-sync-btn" class="sb-foot-btn primary">
+          <svg class="sb-sync-ic" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          <span id="sb-sync-label">立即同步</span>
+        </button>
+        <button id="settings-btn" class="sb-foot-btn" aria-label="设置">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l-.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          <span>设置</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <div id="main-col" class="main-col">
+    <header id="topbar">
+      <button id="menu-btn" class="icon-btn top-menu-btn" aria-label="打开侧边栏">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        <span class="menu-sync-dot hidden" id="menu-sync-dot"></span>
+      </button>
+      <button id="group-btn" class="top-item grow" aria-label="查看群聊信息">
+        <span class="avatar-wrap sm" id="group-avatar-wrap"></span>
+        <span class="top-text"><span id="group-name">—</span><small id="group-meta"></small></span>
+      </button>
+      <div class="top-actions">
+        <button id="search-btn" class="icon-btn" aria-label="搜索" title="搜索">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        </button>
+        <button id="date-btn" class="icon-btn" aria-label="按日期跳转" title="按日期跳转">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        </button>
+        <button id="view-toggle" class="icon-btn view-pill-btn" aria-label="切换视图">图墙</button>
+      </div>
+    </header>
+
+    <div id="search-bar" class="search-bar hidden">
+      <div class="search-input-wrap">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="search-input" type="search" placeholder="搜索消息文字、转发或发送者…" autocomplete="off">
+        <button id="search-clear" class="search-mini-btn hidden" aria-label="清空">✕</button>
+      </div>
+      <span id="search-count" class="search-count"></span>
+      <button id="search-prev" class="search-mini-btn" aria-label="上一条">↑</button>
+      <button id="search-next" class="search-mini-btn" aria-label="下一条">↓</button>
+      <button id="search-close" class="search-mini-btn" aria-label="关闭搜索">取消</button>
+    </div>
+
+    <div id="filter-banner" class="filter-banner hidden">
+      <span id="filter-banner-text"></span>
+      <button id="filter-banner-clear" class="filter-banner-btn">显示全部</button>
+    </div>
+
+    <main id="view" class="view"></main>
+    <button id="jump-bottom" class="jump-bottom hidden" aria-label="回到底部">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+    </button>
+  </div>
+
   <div id="toast" class="toast"></div>
 </div>
+
 <div id="sheet" class="overlay hidden">
   <div class="sheet">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
     <div class="sheet-head"><b id="sheet-title"></b><button class="icon-btn sheet-close" aria-label="关闭">✕</button></div>
     <div id="sheet-body" class="sheet-body"></div>
   </div>
 </div>
+
 <div id="menu" class="overlay hidden">
   <div class="sheet">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
     <div class="sheet-head"><b id="menu-title"></b><button class="icon-btn menu-close" aria-label="关闭">✕</button></div>
     <div id="menu-body" class="sheet-body"></div>
   </div>
 </div>
+
 <div id="lightbox" class="lightbox hidden">
-  <div class="lb-top"><span id="lb-caption"></span><button id="lb-close" class="icon-btn lb-close">✕</button></div>
+  <div class="lb-top">
+    <span id="lb-counter" class="lb-counter"></span>
+    <span id="lb-quality" class="lb-quality hidden"></span>
+    <span id="lb-caption"></span>
+    <button id="lb-close" class="icon-btn lb-close" aria-label="关闭">✕</button>
+  </div>
   <div id="lb-stage" class="lb-stage">
     <div id="lb-track" class="lb-track">
       <div class="lb-slide"><img id="lb-prev-img" alt=""></div>
@@ -50,8 +154,14 @@
   </div>
   <button id="lb-prev" class="lb-nav lb-prev" aria-label="上一张">‹</button>
   <button id="lb-next" class="lb-nav lb-next" aria-label="下一张">›</button>
-  <div class="lb-actions"><button id="lb-fav" class="lb-btn">☆ 收藏</button><button id="lb-save" class="lb-btn">保存到相册</button></div>
+  <div class="lb-actions">
+    <button id="lb-fav" class="lb-btn">☆ 收藏</button>
+    <button id="lb-locate" class="lb-btn">定位</button>
+    <button id="lb-save" class="lb-btn">保存</button>
+    <button id="lb-more" class="lb-btn">更多</button>
+  </div>
 </div>
+
 <div id="sync-indicator" class="sync-indicator hidden">
   <div class="sync-spinner"></div>
   <div class="sync-indicator-text"><b id="sync-phase">正在同步…</b><span id="sync-detail"></span></div>

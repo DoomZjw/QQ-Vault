@@ -65,17 +65,20 @@ final class LocalServer {
         return "application/octet-stream";
     }
 
-    private static void send(OutputStream os, int code, String ctype, byte[] body, String extraHeaders) throws Exception {
-        ByteArrayOutputStream h = new ByteArrayOutputStream();
-        String status = code == 200 ? "OK" : code == 204 ? "No Content" : code == 302 ? "Found" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 400 ? "Bad Request" : code == 500 ? "Internal Server Error" : "OK";
+    private static void sendHeaders(OutputStream os, int code, String ctype, long contentLen, String extraHeaders) throws Exception {
+        String status = code == 200 ? "OK" : code == 206 ? "Partial Content" : code == 204 ? "No Content" : code == 302 ? "Found" : code == 304 ? "Not Modified" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 416 ? "Range Not Satisfiable" : code == 400 ? "Bad Request" : code == 500 ? "Internal Server Error" : "OK";
         StringBuilder sb = new StringBuilder();
         sb.append("HTTP/1.1 ").append(code).append(' ').append(status).append("\r\n");
-        sb.append("Content-Type: ").append(ctype).append("\r\n");
-        sb.append("Content-Length: ").append(body.length).append("\r\n");
-        sb.append("Cache-Control: no-store\r\nConnection: close\r\n");
+        if (ctype != null) sb.append("Content-Type: ").append(ctype).append("\r\n");
+        if (contentLen >= 0) sb.append("Content-Length: ").append(contentLen).append("\r\n");
+        if (extraHeaders == null || !extraHeaders.contains("Cache-Control:")) sb.append("Cache-Control: no-store\r\n");
+        sb.append("Connection: close\r\n");
         if (extraHeaders != null) sb.append(extraHeaders);
         sb.append("\r\n");
         os.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
+    }
+    private static void send(OutputStream os, int code, String ctype, byte[] body, String extraHeaders) throws Exception {
+        sendHeaders(os, code, ctype, body.length, extraHeaders);
         if (body.length > 0) os.write(body);
         os.flush();
     }
@@ -183,6 +186,42 @@ final class LocalServer {
                 catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
                 json(out, 200, o.toString()); return;
             }
+            if ("/api/stats".equals(path)) {
+                JSONObject o = new JSONObject();
+                try { o = SyncEngine.vaultStats(ctx); }
+                catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                json(out, 200, o.toString()); return;
+            }
+            if ("/api/ignored-media".equals(path)) {
+                JSONObject o = new JSONObject();
+                try {
+                    JSONObject cur = SyncEngine.ensureSettings(ctx);
+                    org.json.JSONArray ig = cur.optJSONArray("ignoredMedia");
+                    if (ig == null) ig = new org.json.JSONArray();
+                    if ("POST".equalsIgnoreCase(method)) {
+                        JSONObject data = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                        String act = data.optString("action", "");
+                        org.json.JSONArray next = new org.json.JSONArray();
+                        if ("clear".equals(act)) {
+                            cur.put("ignoredMedia", next);
+                        } else if ("remove".equals(act)) {
+                            String md5 = data.optString("md5", "");
+                            for (int i = 0; i < ig.length(); i++) {
+                                String v = ig.optString(i, "");
+                                if (!v.isEmpty() && !v.equals(md5)) next.put(v);
+                            }
+                            cur.put("ignoredMedia", next);
+                        } else {
+                            next = ig;
+                        }
+                        SyncEngine.writeText(SyncEngine.settingsFile(ctx), cur.toString());
+                        o.put("ok", true); o.put("items", next);
+                    } else {
+                        o.put("ok", true); o.put("items", ig);
+                    }
+                } catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                json(out, 200, o.toString()); return;
+            }
             if ("/api/select-groups".equals(path)) {
                 JSONObject o = new JSONObject();
                 try {
@@ -210,7 +249,8 @@ final class LocalServer {
                 String fp = f.getCanonicalPath();
                 if (!fp.startsWith(root + File.separator)) { send(out, 403, "text/plain", "forbidden".getBytes(), null); return; }
                 if (!f.isFile()) { send(out, 404, "text/plain", "not found".getBytes(), null); return; }
-                sendFile(out, f); return;
+                boolean cacheable = rel.contains("/media/") || rel.contains("/avatars/");
+                sendFile(out, f, headers, method, cacheable); return;
             }
 
             // static web
@@ -220,7 +260,7 @@ final class LocalServer {
             File webDir = new File(ctx.getFilesDir(), "web");
             File override = new File(webDir, rel);
             if (override.isFile() && override.getCanonicalPath().startsWith(webDir.getCanonicalPath())) {
-                sendFile(out, override); return;
+                sendFile(out, override, headers, method, false); return;
             }
             try {
                 AssetManager am = ctx.getAssets();
@@ -238,13 +278,66 @@ final class LocalServer {
         }
     }
 
-    private static void sendFile(OutputStream out, File f) throws Exception {
+    private static void sendFile(OutputStream out, File f, Map<String, String> headers, String method, boolean cacheable) throws Exception {
         long len = f.length();
-        if (len > 200L * 1024 * 1024) { send(out, 400, "text/plain", "too large".getBytes(), null); return; }
-        byte[] data = new byte[(int) len];
-        try (FileInputStream fi = new FileInputStream(f)) {
-            int off = 0, n; while (off < data.length && (n = fi.read(data, off, data.length - off)) > 0) off += n;
+        String ctype = mime(f.getName());
+        String etag = "\"" + len + "-" + f.lastModified() + "\"";
+        String cacheHdr = cacheable ? "Cache-Control: private, max-age=0, must-revalidate\r\nETag: " + etag + "\r\n" : "Cache-Control: no-store\r\n";
+        if (cacheable) {
+            String inm = headers.get("if-none-match");
+            if (etag.equals(inm)) {
+                sendHeaders(out, 304, null, 0, cacheHdr);
+                out.flush();
+                return;
+            }
         }
-        send(out, 200, mime(f.getName()), data, null);
+        String range = headers.get("range");
+        long start = 0, end = len - 1;
+        boolean partial = false;
+        if (range != null && range.startsWith("bytes=") && len > 0) {
+            String spec = range.substring(6).trim();
+            int comma = spec.indexOf(',');
+            if (comma >= 0) spec = spec.substring(0, comma).trim();
+            int dash = spec.indexOf('-');
+            if (dash >= 0) {
+                try {
+                    String s1 = spec.substring(0, dash).trim();
+                    String s2 = spec.substring(dash + 1).trim();
+                    if (s1.isEmpty() && !s2.isEmpty()) {
+                        long suf = Long.parseLong(s2);
+                        start = Math.max(0, len - suf);
+                        end = len - 1;
+                    } else {
+                        start = Long.parseLong(s1);
+                        end = s2.isEmpty() ? len - 1 : Math.min(len - 1, Long.parseLong(s2));
+                    }
+                    if (start < 0 || start >= len || end < start) {
+                        sendHeaders(out, 416, "text/plain", 0, "Content-Range: bytes */" + len + "\r\n");
+                        out.flush();
+                        return;
+                    }
+                    partial = true;
+                } catch (Exception ignored) { start = 0; end = len - 1; partial = false; }
+            }
+        }
+        long sendLen = len == 0 ? 0 : (end - start + 1);
+        StringBuilder extra = new StringBuilder(cacheHdr);
+        extra.append("Accept-Ranges: bytes\r\n");
+        if (partial) extra.append("Content-Range: bytes ").append(start).append('-').append(end).append('/').append(len).append("\r\n");
+        sendHeaders(out, partial ? 206 : 200, ctype, sendLen, extra.toString());
+        if ("HEAD".equalsIgnoreCase(method) || sendLen == 0) { out.flush(); return; }
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+            if (start > 0) raf.seek(start);
+            byte[] buf = new byte[32768];
+            long rem = sendLen;
+            while (rem > 0) {
+                int toRead = (int) Math.min(buf.length, rem);
+                int n = raf.read(buf, 0, toRead);
+                if (n <= 0) break;
+                out.write(buf, 0, n);
+                rem -= n;
+            }
+        }
+        out.flush();
     }
 }

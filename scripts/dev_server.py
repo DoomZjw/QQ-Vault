@@ -45,6 +45,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             try: return self._json(json.load(open(SETTINGS)))
             except Exception: return self._json({})
+        if path == "/api/stats":
+            return self._json({"ok": True, "totalBytes": 0, "totalMedia": 0, "ignoredCount": 0, "profiles": []})
+        if path == "/api/ignored-media":
+            try: cur = json.load(open(SETTINGS))
+            except Exception: cur = {}
+            return self._json({"ok": True, "items": cur.get("ignoredMedia", [])})
         if path.startswith("/vault/"):
             rel = path[len("/vault/"):]
             if "/media/" in rel:
@@ -73,6 +79,21 @@ class Handler(BaseHTTPRequestHandler):
                 cur.update(data)
                 json.dump(cur, open(SETTINGS, "w"), ensure_ascii=False)
                 return self._json({"ok": True})
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/ignored-media":
+            try:
+                data = json.loads(body.decode("utf8"))
+                cur = {}
+                try: cur = json.load(open(SETTINGS))
+                except Exception: pass
+                ig = cur.get("ignoredMedia", [])
+                act = data.get("action")
+                if act == "clear": ig = []
+                elif act == "remove": ig = [x for x in ig if x != data.get("md5")]
+                cur["ignoredMedia"] = ig
+                json.dump(cur, open(SETTINGS, "w"), ensure_ascii=False)
+                return self._json({"ok": True, "items": ig})
             except Exception as e:
                 return self._json({"ok": False, "error": str(e)}, 400)
         return self._json({"ok": False}, 404)

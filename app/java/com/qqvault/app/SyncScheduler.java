@@ -18,7 +18,6 @@ final class SyncScheduler {
         JobInfo job = new JobInfo.Builder(JOB_ID, new ComponentName(ctx, AutoSyncJobService.class))
                 .setPeriodic(interval)
                 .setPersisted(true)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .build();
         try { js.schedule(job); } catch (Exception ignored) {}
     }

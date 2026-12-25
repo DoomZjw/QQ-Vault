@@ -35,6 +35,11 @@
 - 合并转发、嵌套转发、媒体状态、归档导出/导入的 JVM 测试通过（导入跨账号补齐见上）。
 - 同步引擎全流程（伪 su + 符号链接媒体）验证：1164 条、1241 条转发项、2375 个媒体引用、180 个媒体文件，第二次同步 0.7s 幂等。
 - 本地 HTTP 服务鉴权/路径保护/API 测试 11 项通过。
+- 2026-12-25 架构与 UI 升级验证：
+  - `node --check app/assets/web/app.js`、`python3 -m py_compile scripts/dev_server.py`、DOM ID / 主题文件完整性校验通过。
+  - `ANDROID_SDK=/opt/android-sdk bash app/build.sh` 构建通过（`qqvault.apk` 约 115KB），同步输出到 `<output-dir>/群藏.apk`。
+  - JVM 单元测试验证通过：`SyncEngine.indexMedia` 与 `findMediaFile` 正确跳过 `.q`/`.tmp`；`LocalServer.sendFile` 流式传输支持 HTTP `200`/`206 Partial Content`（视频拖动 Range）与 `304 Not Modified`（ETag）。
+  - 本轮前端改版（侧边栏、搜索/日期跳转、群成员视图、图墙视频/排序、三套差异化主题与深色模式、忽略列表管理）已完成编译与结构校验，待真机安装点验。
 
 ## 已知未验证/限制
 
