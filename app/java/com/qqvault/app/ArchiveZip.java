@@ -380,7 +380,12 @@ final class ArchiveZip {
         JSONArray msgs = group.optJSONArray("messages"); sum.put("messageCount", msgs == null ? 0 : msgs.length());
         long lastTs = 0; int images = 0;
         if (msgs != null) for (int i = 0; i < msgs.length(); i++) { JSONObject m = msgs.getJSONObject(i); lastTs = Math.max(lastTs, m.optLong("ts", 0)); if (m.has("recalled") && m.optBoolean("recalled")) sum.put("recalled", true); images += countImages(m.optJSONArray("segments")); }
-        sum.put("lastTs", lastTs); sum.put("images", images); sum.put("avatar", "avatars/group_" + gid + ".jpg");
+        String ctype = group.optString("chatType", "group");
+        String puin = group.optString("peerUin", "");
+        sum.put("chatType", ctype);
+        if (!puin.isEmpty()) sum.put("peerUin", puin);
+        sum.put("lastTs", lastTs); sum.put("images", images);
+        sum.put("avatar", "c2c".equals(ctype) ? (puin.isEmpty() ? "" : "avatars/" + puin + ".jpg") : ("avatars/group_" + gid + ".jpg"));
         boolean found = false;
         for (int i = 0; i < groups.length(); i++) if (gid.equals(groups.getJSONObject(i).optString("id"))) { groups.put(i, sum); found = true; break; }
         if (!found) groups.put(sum);

@@ -164,11 +164,13 @@ final class SyncEngine {
         throw new RuntimeException("找不到与当前 QQ 账号匹配的 nt_msg.db 目录");
     }
 
-    static void run(Context ctx) {
+    static void run(Context ctx) { run(ctx, false); }
+
+    static void run(Context ctx, boolean autoMode) {
         if (!RUNNING.compareAndSet(false, true)) return;
         lastError = null; LOG.clear(); T0 = System.currentTimeMillis();
         try {
-            syncInternal(ctx);
+            syncInternal(ctx, autoMode);
         } catch (Throwable t) {
             lastError = String.valueOf(t.getMessage() == null ? t : t.getMessage());
             log("失败: " + lastError);
@@ -293,12 +295,44 @@ final class SyncEngine {
         } finally { phase = ""; T0 = 0; RUNNING.set(false); }
     }
 
-    private static void syncInternal(Context ctx) throws Exception {
+    private static String computeDbFingerprint(Context ctx, JSONObject settings) {
+        try {
+            File scripts = new File(ctx.getFilesDir(), "scripts");
+            scripts.mkdirs();
+            File sh = new File(scripts, "db_stat.sh");
+            String script = "#!/system/bin/sh\n"
+                    + "DB=" + shEscape(QQ_DB) + "\n"
+                    + "for f in \"$DB\"/nt_qq_*/nt_msg.db \"$DB\"/nt_qq_*/nt_msg.db-wal \"$DB\"/nt_qq_*/group_info.db \"$DB\"/nt_qq_*/group_info.db-wal \"$DB\"/nt_qq_*/profile_info.db \"$DB\"/nt_qq_*/profile_info.db-wal; do\n"
+                    + "  [ -f \"$f\" ] && stat -c '%n|%s|%Y' \"$f\" 2>/dev/null\n"
+                    + "done | sort\n"
+                    + "echo FP_OK\n";
+            writeText(sh, script);
+            String out = runRoot(sh.getAbsolutePath(), ctx.getFilesDir());
+            if (!out.contains("FP_OK")) return null;
+            StringBuilder sb = new StringBuilder(out);
+            sb.append("|sel=").append(settings.opt("selectedGroups"));
+            sb.append("|ret=").append(settings.optBoolean("syncRetractions", false));
+            sb.append("|inf=").append(settings.optBoolean("inferNestedImages", false));
+            sb.append("|rng=").append(settings.optInt("inferNestedRangeHours", 0));
+            sb.append("|ign=").append(settings.opt("ignoredMedia"));
+            return md5hex(sb.toString());
+        } catch (Exception e) { return null; }
+    }
+
+    private static void syncInternal(Context ctx, boolean autoMode) throws Exception {
         File vault = vault(ctx);
         JSONObject settings = ensureSettings(ctx);
         DEBUG_LOG = settings.optBoolean("debugLog", false);
         dlog("DEBUG 平台: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ", Android " + android.os.Build.VERSION.RELEASE + " (SDK " + android.os.Build.VERSION.SDK_INT + ")");
         dlog("DEBUG 设置: " + settings.toString());
+
+        String curFp = computeDbFingerprint(ctx, settings);
+        String prevFp = settings.optString("lastDbFingerprint", "");
+        if (autoMode && curFp != null && !curFp.isEmpty() && curFp.equals(prevFp)) {
+            log("定时增量检测：QQ 数据库无变化，跳过本次后台同步");
+            phase = "";
+            return;
+        }
         JSONObject profiles = ensureProfiles(ctx);
         Snap snap = prepare(ctx, settings);
         File filesDir = snap.filesDir, sync = snap.sync, scripts = snap.scripts;
@@ -541,18 +575,26 @@ final class SyncEngine {
         for (int i = 0; i < res.fullGroups.length(); i++) {
             try { collectSenders(res.fullGroups.getJSONObject(i).getJSONArray("messages"), uins); } catch (Exception ignored) {}
         }
-        // avatars best effort
+        // avatars best effort (group avatars & self avatar always check If-Modified-Since so avatar changes sync immediately!)
         try {
             File avatars = new File(profDir, "avatars"); avatars.mkdirs();
-            for (String u : uins) download("https://q1.qlogo.cn/g?b=qq&nk=" + u + "&s=640", new File(avatars, u + ".jpg"));
-            download("https://q1.qlogo.cn/g?b=qq&nk=" + id.uin + "&s=640", new File(avatars, id.uin + ".jpg"));
-            for (int i = 0; i < summaries.length(); i++) {
-                String gid = summaries.getJSONObject(i).getString("id");
-                download("https://p.qlogo.cn/gh/0/" + gid + "/640", new File(avatars, "group_" + gid + ".jpg"));
+            for (String u : uins) download("https://q1.qlogo.cn/g?b=qq&nk=" + u + "&s=640", new File(avatars, u + ".jpg"), false);
+            download("https://q1.qlogo.cn/g?b=qq&nk=" + id.uin + "&s=640", new File(avatars, id.uin + ".jpg"), true);
+            for (int i = 0; i < outSummaries.length(); i++) {
+                JSONObject s = outSummaries.getJSONObject(i);
+                String gid = s.getString("id");
+                String ctype = s.optString("chatType", "group");
+                if ("c2c".equals(ctype)) {
+                    String puin = s.optString("peerUin", "");
+                    if (!puin.isEmpty()) download("https://q1.qlogo.cn/g?b=qq&nk=" + puin + "&s=640", new File(avatars, puin + ".jpg"), true);
+                } else {
+                    download("https://p.qlogo.cn/gh/" + gid + "/" + gid + "/640", new File(avatars, "group_" + gid + ".jpg"), true);
+                }
             }
         } catch (Exception e) { log("头像下载失败(不影响): " + e.getMessage()); }
 
         settings.put("lastSyncAt", System.currentTimeMillis() / 1000);
+        if (curFp != null && !curFp.isEmpty()) settings.put("lastDbFingerprint", curFp);
         writeText(settingsFile(ctx), settings.toString());
         deleteTree(sync);
         phase = "";
@@ -1243,20 +1285,40 @@ final class SyncEngine {
         return out;
     }
 
-    static void download(String url, File dest) {
-        if (dest.exists() && dest.length() > 0) return;
+    static void download(String url, File dest, boolean alwaysCheck) {
+        // Old broken gh/0/<gid>/640 URL returned a 9297-byte notexist PNG placeholder; always force-replace it.
+        boolean likelyOldPlaceholder = dest.exists() && dest.getName().startsWith("group_") && dest.length() == 9297L;
+        if (!alwaysCheck && !likelyOldPlaceholder && dest.exists() && dest.length() > 0) {
+            long ageMs = System.currentTimeMillis() - dest.lastModified();
+            if (ageMs >= 0 && ageMs < 24L * 3600L * 1000L) return;
+        }
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(8000); c.setReadTimeout(12000);
+            c.setConnectTimeout(6000); c.setReadTimeout(10000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0 QQVault");
-            if (c.getResponseCode() != 200) return;
+            if (dest.exists() && dest.length() > 0 && !likelyOldPlaceholder) {
+                long lm = dest.lastModified();
+                if (lm > 0) c.setIfModifiedSince(lm);
+            }
+            int code = c.getResponseCode();
+            if (code == 304) return;
+            if (code != 200) return;
+            String xinfo = c.getHeaderField("X-Info");
+            if (xinfo != null && xinfo.contains("notexist") && dest.exists() && dest.length() > 0 && !likelyOldPlaceholder) return;
             File tmp = new File(dest.getPath() + ".tmp");
             try (InputStream in = c.getInputStream(); FileOutputStream fo = new FileOutputStream(tmp)) {
                 byte[] b = new byte[16384]; int n;
                 while ((n = in.read(b)) > 0) fo.write(b, 0, n);
             }
-            if (tmp.length() > 0) { dest.delete(); tmp.renameTo(dest); }
+            if (tmp.length() > 0) {
+                dest.delete();
+                if (!tmp.renameTo(dest)) { ArchiveZip.copyInto(tmp, dest); tmp.delete(); }
+                long serverLm = c.getLastModified();
+                if (serverLm > 0) dest.setLastModified(serverLm);
+            } else {
+                tmp.delete();
+            }
         } catch (Exception ignored) {
         } finally { if (c != null) c.disconnect(); }
     }

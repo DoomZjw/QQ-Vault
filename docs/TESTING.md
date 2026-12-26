@@ -40,6 +40,9 @@
   - `ANDROID_SDK=/opt/android-sdk bash app/build.sh` 构建通过（`qqvault.apk` 约 115KB），同步输出到 `<output-dir>/群藏.apk`。
   - JVM 单元测试验证通过：`SyncEngine.indexMedia` 与 `findMediaFile` 正确跳过 `.q`/`.tmp`；`LocalServer.sendFile` 流式传输支持 HTTP `200`/`206 Partial Content`（视频拖动 Range）与 `304 Not Modified`（ETag）。
   - 本轮前端改版（侧边栏、搜索/日期跳转、群成员视图、图墙视频/排序、三套差异化主题与深色模式、忽略列表管理）已完成编译与结构校验，待真机安装点验。
+- 2026-12-27 v1.1.0 升级验证：
+  - 新增私聊（`c2c_msg_table`）解析与前端群聊/私聊分组选择与展示；新增独立单文件离线 HTML 阅读包导出（`HtmlExporter`）；新增后台定时同步数据库指纹增量检测；修复群头像 URL（`p.qlogo.cn/gh/<gid>/<gid>/640`）与 `If-Modified-Since` 刷新同步；修复 Lightbox 双击放大横竖图居中与四向平移 Bug；更换类原生 Material You 自适应图标。
+  - 构建（`qqvault.apk` 128KB，v1.1.0 / versionCode 2，含 Material You 自适应图标）+ 前端 DOM/语法校验 + Lightbox 宽图/超宽图/长竖图缩放居中与四向平移数学校验全部通过。
 
 ## 已知未验证/限制
 

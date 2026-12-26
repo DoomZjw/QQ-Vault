@@ -51,8 +51,13 @@
       </nav>
 
       <div class="sb-section-head">
-        <span>已归档群聊</span>
-        <button id="sb-pick-groups" class="sb-mini-link">选群</button>
+        <span>已归档会话</span>
+        <button id="sb-pick-groups" class="sb-mini-link">选择</button>
+      </div>
+      <div id="sb-chat-tabs" class="sb-chat-tabs hidden">
+        <button class="sb-ctab active" data-ctype="all">全部</button>
+        <button class="sb-ctab" data-ctype="group">群聊</button>
+        <button class="sb-ctab" data-ctype="c2c">私聊</button>
       </div>
       <div id="sb-group-filter-wrap" class="sb-group-filter hidden">
         <input id="sb-group-filter" type="search" placeholder="筛选群名或群号…">

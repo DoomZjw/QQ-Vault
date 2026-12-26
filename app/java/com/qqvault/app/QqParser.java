@@ -263,10 +263,28 @@ final class QqParser {
         SQLiteDatabase pi = SQLiteDatabase.openDatabase(new File(plainDir, "profile_info.db").getPath(), null, SQLiteDatabase.OPEN_READONLY);
         SQLiteDatabase nt = SQLiteDatabase.openDatabase(new File(plainDir, "nt_msg.db").getPath(), null, SQLiteDatabase.OPEN_READONLY);
         try {
-            // self nickname
-            Cursor c0 = pi.rawQuery("select \"20002\" from profile_info_v6 where \"1002\"=?", new String[]{uin});
-            if (c0.moveToFirst()) profile.put("nickname", c0.getString(0) == null ? "" : c0.getString(0));
-            c0.close();
+            // profile map (uid/uin -> nick & optional remark)
+            Map<String, String[]> profilesByUid = new HashMap<>();
+            Map<String, String[]> profilesByUin = new HashMap<>();
+            boolean hasRemarkCol = hasColumn(pi, "profile_info_v6", "20009");
+            try {
+                Cursor cp = pi.rawQuery("select \"1000\",\"1002\",\"20002\"" + (hasRemarkCol ? ",\"20009\"" : "") + " from profile_info_v6", null);
+                while (cp.moveToNext()) {
+                    String puid = cp.isNull(0) ? "" : cp.getString(0);
+                    String puin = cp.isNull(1) ? "" : cp.getString(1);
+                    String pnick = cp.isNull(2) ? "" : cp.getString(2);
+                    String premark = (hasRemarkCol && !cp.isNull(3)) ? cp.getString(3) : "";
+                    String[] info = new String[]{puin, puid, pnick, premark};
+                    if (!puid.isEmpty()) profilesByUid.put(puid, info);
+                    if (!puin.isEmpty()) profilesByUin.put(puin, info);
+                    if (uin.equals(puin) && !pnick.isEmpty()) profile.put("nickname", pnick);
+                }
+                cp.close();
+            } catch (Exception ignored) {
+                Cursor c0 = pi.rawQuery("select \"20002\" from profile_info_v6 where \"1002\"=?", new String[]{uin});
+                if (c0.moveToFirst()) profile.put("nickname", c0.getString(0) == null ? "" : c0.getString(0));
+                c0.close();
+            }
 
             // groups + names
             Map<String, JSONObject> groups = new LinkedHashMap<>();
@@ -362,19 +380,177 @@ final class QqParser {
                 }
                 JSONObject sum = new JSONObject();
                 sum.put("id", g.getString("id")); sum.put("name", g.getString("name"));
+                sum.put("chatType", "group");
                 sum.put("memberCount", g.getJSONArray("members").length());
                 sum.put("lastTs", lastTs); sum.put("messageCount", msgs.length()); sum.put("images", images);
                 sum.put("avatar", "avatars/group_" + g.getString("id") + ".jpg");
                 g.put("schema", 1);
+                g.put("chatType", "group");
                 res.groups.put(sum);
                 res.fullGroups.put(g);
             }
+
+            // private chats (c2c_msg_table)
+            parseC2cChats(nt, uin, uid, profile.optString("nickname", ""), profilesByUid, profilesByUin, res);
         } finally {
             try { gi.close(); } catch (Exception e) {}
             try { pi.close(); } catch (Exception e) {}
             try { nt.close(); } catch (Exception e) {}
         }
         return res;
+    }
+
+    private static boolean hasColumn(SQLiteDatabase db, String table, String col) {
+        Cursor c = null;
+        try {
+            c = db.rawQuery("PRAGMA table_info(\"" + table + "\")", null);
+            while (c.moveToNext()) {
+                if (col.equals(c.getString(1))) return true;
+            }
+        } catch (Exception ignored) {
+        } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
+        return false;
+    }
+
+    private static void parseC2cChats(SQLiteDatabase nt, String selfUin, String selfUid, String selfNick,
+                                      Map<String, String[]> profilesByUid, Map<String, String[]> profilesByUin,
+                                      Result res) {
+        Cursor q = null;
+        try {
+            if (!hasColumn(nt, "c2c_msg_table", "40800")) return;
+            boolean has40090 = hasColumn(nt, "c2c_msg_table", "40090");
+            boolean has40093 = hasColumn(nt, "c2c_msg_table", "40093");
+            boolean has40900 = hasColumn(nt, "c2c_msg_table", "40900");
+            boolean has40850 = hasColumn(nt, "c2c_msg_table", "40850");
+            String sql = "select \"40001\",\"40003\",\"40013\",\"40020\",\"40021\",\"40030\",\"40033\",\"40050\","
+                    + (has40090 ? "\"40090\"" : "''") + ","
+                    + (has40093 ? "\"40093\"" : "''") + ","
+                    + "\"40800\","
+                    + (has40900 ? "\"40900\"" : "NULL") + ","
+                    + (has40850 ? "\"40850\"" : "0")
+                    + " from c2c_msg_table order by \"40050\",\"40003\",\"40001\"";
+            q = nt.rawQuery(sql, null);
+            Map<String, JSONObject> chats = new LinkedHashMap<>();
+            Map<String, String[]> peerMeta = new HashMap<>(); // chatId -> {peerUin, peerUid, peerName}
+            while (q.moveToNext()) {
+                long dir = q.isNull(2) ? 0 : q.getLong(2);
+                String sUid = q.isNull(3) ? "" : q.getString(3);
+                String peerUid = q.isNull(4) ? "" : q.getString(4);
+                String peerUin = q.isNull(5) ? "" : q.getString(5);
+                String sUin = q.isNull(6) ? "" : q.getString(6);
+                if ("0".equals(peerUin)) peerUin = "";
+                if ("0".equals(sUin)) sUin = "";
+                boolean isSelf = (!sUin.isEmpty() && sUin.equals(selfUin)) || (!sUid.isEmpty() && sUid.equals(selfUid)) || dir == 1 || dir == 2;
+                if (peerUin.isEmpty() && !peerUid.isEmpty()) {
+                    String[] info = profilesByUid.get(peerUid);
+                    if (info != null && info[0] != null && !info[0].isEmpty() && !"0".equals(info[0])) peerUin = info[0];
+                }
+                if (peerUin.isEmpty() && !isSelf && !sUin.isEmpty()) peerUin = sUin;
+                if (peerUid.isEmpty() && !isSelf && !sUid.isEmpty()) peerUid = sUid;
+                String key = !peerUin.isEmpty() ? peerUin : peerUid;
+                if (key.isEmpty()) continue;
+                String cid = "c2c_" + key;
+                String card = q.isNull(8) ? "" : q.getString(8);
+                String nick = q.isNull(9) ? "" : q.getString(9);
+
+                JSONObject chat = chats.get(cid);
+                if (chat == null) {
+                    chat = new JSONObject();
+                    chat.put("schema", 1);
+                    chat.put("id", cid);
+                    chat.put("chatType", "c2c");
+                    chat.put("peerUin", peerUin);
+                    chat.put("peerUid", peerUid);
+                    chat.put("members", new JSONArray());
+                    chat.put("messages", new JSONArray());
+                    chats.put(cid, chat);
+                    String[] info = !peerUin.isEmpty() ? profilesByUin.get(peerUin) : profilesByUid.get(peerUid);
+                    if (info == null && !peerUid.isEmpty()) info = profilesByUid.get(peerUid);
+                    String pname = "";
+                    if (info != null) {
+                        if (info[3] != null && !info[3].trim().isEmpty()) pname = info[3].trim();
+                        else if (info[2] != null && !info[2].trim().isEmpty()) pname = info[2].trim();
+                    }
+                    peerMeta.put(cid, new String[]{peerUin, peerUid, pname});
+                }
+                String[] pm = peerMeta.get(cid);
+                if (pm != null) {
+                    if (pm[0].isEmpty() && !peerUin.isEmpty()) { pm[0] = peerUin; chat.put("peerUin", peerUin); }
+                    if (pm[1].isEmpty() && !peerUid.isEmpty()) { pm[1] = peerUid; chat.put("peerUid", peerUid); }
+                    if (pm[2].isEmpty() && !isSelf) {
+                        String cand = !card.trim().isEmpty() ? card.trim() : nick.trim();
+                        if (!cand.isEmpty()) pm[2] = cand;
+                    }
+                }
+
+                JSONObject msg = new JSONObject();
+                msg.put("id", q.getString(0));
+                msg.put("seq", q.isNull(1) ? 0 : q.getLong(1));
+                long ts = q.isNull(7) ? 0 : q.getLong(7);
+                JSONObject sender = new JSONObject();
+                String actualUin = isSelf ? selfUin : (!sUin.isEmpty() ? sUin : (pm == null ? "" : pm[0]));
+                String actualUid = isSelf ? selfUid : (!sUid.isEmpty() ? sUid : (pm == null ? "" : pm[1]));
+                String sname = !card.trim().isEmpty() ? card.trim() : !nick.trim().isEmpty() ? nick.trim()
+                        : isSelf ? (selfNick.isEmpty() ? selfUin : selfNick)
+                        : (pm != null && !pm[2].isEmpty() ? pm[2] : actualUin);
+                sender.put("uin", actualUin);
+                sender.put("uid", actualUid);
+                sender.put("name", sname);
+                msg.put("sender", sender);
+                msg.put("ts", ts);
+                msg.put("self", isSelf);
+                byte[] blob = q.isNull(10) ? null : q.getBlob(10);
+                byte[] fwd = q.isNull(11) ? null : q.getBlob(11);
+                JSONArray segs = parseMsgBody(blob, fwd, res);
+                msg.put("segments", segs);
+                String type = segs.length() == 0 ? "empty" : segs.length() == 1 ? segs.getJSONObject(0).optString("k", "unknown") : "mixed";
+                msg.put("type", type);
+                if (!q.isNull(12) && q.getLong(12) != 0) msg.put("replySeq", q.getLong(12));
+                chat.getJSONArray("messages").put(msg);
+            }
+
+            for (Map.Entry<String, JSONObject> en : chats.entrySet()) {
+                String cid = en.getKey();
+                JSONObject chat = en.getValue();
+                JSONArray msgs = chat.getJSONArray("messages");
+                if (msgs.length() == 0) continue;
+                String[] pm = peerMeta.get(cid);
+                String pUin = pm == null ? "" : pm[0];
+                String pUid = pm == null ? "" : pm[1];
+                String pName = (pm != null && !pm[2].isEmpty()) ? pm[2] : (!pUin.isEmpty() ? pUin : cid);
+                chat.put("name", pName);
+                JSONArray mems = chat.getJSONArray("members");
+                JSONObject mSelf = new JSONObject();
+                mSelf.put("uin", selfUin); mSelf.put("uid", selfUid);
+                mSelf.put("name", selfNick.isEmpty() ? selfUin : selfNick); mSelf.put("card", "");
+                mSelf.put("role", "member"); mSelf.put("avatar", "avatars/" + selfUin + ".jpg");
+                mems.put(mSelf);
+                if (!pUin.equals(selfUin) || pUin.isEmpty()) {
+                    JSONObject mPeer = new JSONObject();
+                    mPeer.put("uin", pUin); mPeer.put("uid", pUid);
+                    mPeer.put("name", pName); mPeer.put("card", "");
+                    mPeer.put("role", "member");
+                    mPeer.put("avatar", pUin.isEmpty() ? "" : ("avatars/" + pUin + ".jpg"));
+                    mems.put(mPeer);
+                }
+                long lastTs = 0; int images = 0;
+                for (int i = 0; i < msgs.length(); i++) {
+                    JSONObject m = msgs.getJSONObject(i);
+                    lastTs = Math.max(lastTs, m.optLong("ts", 0));
+                    JSONArray segs = m.getJSONArray("segments");
+                    for (int j = 0; j < segs.length(); j++) if ("image".equals(segs.getJSONObject(j).optString("k"))) images++;
+                }
+                JSONObject sum = new JSONObject();
+                sum.put("id", cid); sum.put("name", pName); sum.put("chatType", "c2c");
+                sum.put("peerUin", pUin);
+                sum.put("memberCount", mems.length());
+                sum.put("lastTs", lastTs); sum.put("messageCount", msgs.length()); sum.put("images", images);
+                sum.put("avatar", pUin.isEmpty() ? "" : ("avatars/" + pUin + ".jpg"));
+                res.groups.put(sum);
+                res.fullGroups.put(chat);
+            }
+        } catch (Exception ignored) {
+        } finally { if (q != null) try { q.close(); } catch (Exception ignored) {} }
     }
 
     /** Collect image md5s referenced by every QQ chat table (all groups + private/discuss etc.) so cache files used elsewhere can be excluded from nested inference. */

@@ -38,7 +38,7 @@ const state = {
   gallerySender: 'all', galleryKind: 'all', gallerySort: 'desc', galleryCols: 3, galleryFavOnly: false,
   chatLimit: 200, chatSenderFilter: null,
   searchOpen: false, searchQuery: '', searchMatches: [], searchCur: -1,
-  memberQuery: '', groupFilter: '',
+  memberQuery: '', groupFilter: '', chatTab: 'all',
   sidebarOpen: false, accountExpanded: false,
   syncing: false, syncLog: '', lastGid: {},
   pushedDepth: 0, overlayStack: [],
@@ -53,7 +53,11 @@ const escAttr = esc;
 const initial = (name) => { const s = String(name || '?').trim(); return s ? s[0].toUpperCase() : '?'; };
 const profileBase = () => `/vault/profiles/${encodeURIComponent(state.active)}/`;
 const mediaUrl = (p) => profileBase() + String(p || '').split('/').map(encodeURIComponent).join('/');
-const avatarUrl = (p) => p ? mediaUrl(p) : '';
+const avatarUrl = (p) => {
+  if (!p) return '';
+  const v = (state.index && state.index.syncedAt) || 0;
+  return mediaUrl(p) + (v ? `?v=${v}` : '');
+};
 const fmtTime = (ts) => { if (!ts) return ''; const d = new Date(ts * 1000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const fmtDate = (ts) => { if (!ts) return '未知日期'; const d = new Date(ts * 1000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const fmtShortDate = (ts) => {
@@ -513,17 +517,39 @@ async function startSyncFlow(forcePick) {
 }
 function showGroupChooser(uin, groups, preselected) {
   const pre = new Set((preselected || []).map(String));
-  const all = preselected && preselected.length ? pre : new Set((groups || []).map((g) => String(g.id)));
-  let html = `<div class="hint" style="margin-bottom:10px">勾选要读取/镜像的群，未勾选的群不会被归档。以后随时可重新选择。</div><div class="set-card">`;
-  for (const g of groups || []) {
-    html += `<label class="list-item"><input type="checkbox" class="grp-cb" value="${escAttr(g.id)}" ${all.has(String(g.id)) ? 'checked' : ''} style="width:18px;height:18px"><span class="t"><b>${esc(g.name || g.id)}</b><small>${esc(g.id)} · ${g.messageCount || 0} 条 · ${g.memberCount || 0} 人</small></span></label>`;
+  const grpList = (groups || []).filter((g) => (g.chatType || 'group') !== 'c2c');
+  const c2cList = (groups || []).filter((g) => g.chatType === 'c2c');
+  const all = preselected && preselected.length ? pre : new Set(grpList.map((g) => String(g.id)));
+  const renderRows = (arr, cls) => arr.map((g) =>
+    `<label class="list-item"><input type="checkbox" class="grp-cb ${cls}" value="${escAttr(g.id)}" ${all.has(String(g.id)) ? 'checked' : ''} style="width:18px;height:18px"><span class="t"><b>${esc(g.name || g.id)}</b><small>${esc(g.peerUin || g.id)} · ${g.messageCount || 0} 条${g.chatType === 'c2c' ? ' · 私聊' : ` · ${g.memberCount || 0} 人`}</small></span></label>`
+  ).join('');
+  let html = `<div class="hint" style="margin-bottom:10px">勾选要镜像的群聊或私聊，未勾选的会话不会被归档。以后随时可重新选择。</div>`;
+  if (grpList.length) {
+    html += `<div class="set-group"><h4>群聊（${grpList.length}）</h4><div class="set-card">${renderRows(grpList, 'cb-group')}</div></div>`;
   }
-  html += `</div><div style="display:flex;gap:10px;margin-top:12px"><button class="btn secondary" id="grp-all" style="flex:1">全选</button><button class="btn" id="grp-ok" style="flex:1">确定并同步</button></div>`;
-  openSheet('选择要读取的群', html);
-  $('#grp-all').addEventListener('click', () => $$('.grp-cb', $('#sheet-body')).forEach((c) => { c.checked = true; }));
+  if (c2cList.length) {
+    html += `<div class="set-group"><h4>私聊（${c2cList.length}）</h4><div class="set-card">${renderRows(c2cList, 'cb-c2c')}</div></div>`;
+  }
+  html += `<div style="display:flex;gap:8px;margin-top:12px">
+    <button class="btn secondary" id="grp-all" style="flex:1">全选群聊</button>
+    ${c2cList.length ? '<button class="btn secondary" id="c2c-all" style="flex:1">全选私聊</button>' : ''}
+    <button class="btn" id="grp-ok" style="flex:1.2">确定并同步</button>
+  </div>`;
+  openSheet('选择要读取的会话', html);
+  $('#grp-all').addEventListener('click', () => {
+    const cbs = $$('.cb-group', $('#sheet-body'));
+    const allOn = cbs.every((c) => c.checked);
+    cbs.forEach((c) => { c.checked = !allOn; });
+  });
+  const ca = $('#c2c-all');
+  if (ca) ca.addEventListener('click', () => {
+    const cbs = $$('.cb-c2c', $('#sheet-body'));
+    const allOn = cbs.every((c) => c.checked);
+    cbs.forEach((c) => { c.checked = !allOn; });
+  });
   $('#grp-ok').addEventListener('click', async () => {
     const gids = $$('.grp-cb', $('#sheet-body')).filter((c) => c.checked).map((c) => c.value);
-    if (!gids.length) { toast('至少选择一个群'); return; }
+    if (!gids.length) { toast('至少选择一个会话'); return; }
     const r = await apiPost('/api/select-groups', { uin, gids });
     if (!r || !r.ok) { toast('保存选择失败: ' + ((r && r.error) || '')); return; }
     state.settings.selectedGroups = Object.assign({}, state.settings.selectedGroups || {}, { [uin]: gids });
@@ -619,20 +645,32 @@ function renderSidebarAccounts() {
 function renderSidebarGroups() {
   const wrap = $('#sb-groups'); if (!wrap) return;
   const all = (state.index && state.index.groups) || [];
+  const hasC2c = all.some((g) => g.chatType === 'c2c');
+  const tabs = $('#sb-chat-tabs');
+  if (tabs) {
+    tabs.classList.toggle('hidden', !hasC2c);
+    $$('.sb-ctab', tabs).forEach((b) => b.classList.toggle('active', b.dataset.ctype === state.chatTab));
+  }
   const fwrap = $('#sb-group-filter-wrap');
   if (fwrap) fwrap.classList.toggle('hidden', all.length < 5);
   const q = (state.groupFilter || '').trim().toLowerCase();
-  const list = all.slice().sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)).filter((g) => !q || String(g.name || '').toLowerCase().includes(q) || String(g.id || '').includes(q));
+  const list = all.slice().sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)).filter((g) => {
+    const ct = g.chatType || 'group';
+    if (hasC2c && state.chatTab !== 'all' && ct !== state.chatTab) return false;
+    return !q || String(g.name || '').toLowerCase().includes(q) || String(g.id || '').includes(q) || String(g.peerUin || '').includes(q);
+  });
   if (!list.length) {
-    wrap.innerHTML = `<div class="hint" style="padding:12px 10px">${all.length ? '没有匹配的群聊' : '暂无已归档群聊'}</div>`;
+    wrap.innerHTML = `<div class="hint" style="padding:12px 10px">${all.length ? '没有匹配的会话' : '暂无已归档会话'}</div>`;
     return;
   }
   wrap.innerHTML = list.map((g) => {
     const on = String(g.id) === String(state.gid);
+    const isC2c = g.chatType === 'c2c';
+    const av = g.avatar || (isC2c ? (g.peerUin ? `avatars/${g.peerUin}.jpg` : '') : `avatars/group_${g.id}.jpg`);
     return `<button class="sb-group-item ${on ? 'active' : ''}" data-gid="${escAttr(g.id)}">
-      ${avatarHtml(g.avatar || `avatars/group_${g.id}.jpg`, g.name || g.id, 'sm')}
+      ${avatarHtml(av, g.name || g.id, 'sm')}
       <span class="sb-g-main">
-        <span class="sb-g-top"><span class="sb-g-name">${esc(g.name || g.id)}</span><span class="sb-g-date">${esc(fmtShortDate(g.lastTs))}</span></span>
+        <span class="sb-g-top"><span class="sb-g-name">${isC2c ? '<i class="sb-c2c-tag">私聊</i>' : ''}${esc(g.name || g.id)}</span><span class="sb-g-date">${esc(fmtShortDate(g.lastTs))}</span></span>
         <span class="sb-g-meta">${g.messageCount || 0} 条 · ${g.images || 0} 图</span>
       </span>
     </button>`;
@@ -741,6 +779,7 @@ function bindGlobal() {
     setView(b.dataset.nav);
   }));
   $('#sb-pick-groups').addEventListener('click', () => startSyncFlow(true));
+  $$('.sb-ctab').forEach((b) => b.addEventListener('click', () => { state.chatTab = b.dataset.ctype || 'all'; renderSidebarGroups(); }));
   $('#sb-group-filter').addEventListener('input', (e) => { state.groupFilter = e.target.value; renderSidebarGroups(); });
   $('#sb-sync-btn').addEventListener('click', () => startSyncFlow());
   $('#settings-btn').addEventListener('click', () => { closeSidebar(); openSettings(); });
@@ -870,9 +909,13 @@ async function loadGroup(gid) {
   }
   collectMedia();
   const g = state.groups[state.gid] || state.group;
+  const isC2c = (state.group.chatType || g.chatType) === 'c2c';
   $('#group-name').textContent = g.name || state.group.name || state.gid;
-  $('#group-meta').textContent = `${(state.group.members || []).length} 人 · ${(state.group.messages || []).length} 条 · ${state.mediaItems.length} 媒体`;
-  const gav = g.avatar || (state.group.name ? `avatars/group_${state.gid}.jpg` : '');
+  $('#group-meta').textContent = isC2c
+    ? `私聊 · ${(state.group.messages || []).length} 条 · ${state.mediaItems.length} 媒体`
+    : `${(state.group.members || []).length} 人 · ${(state.group.messages || []).length} 条 · ${state.mediaItems.length} 媒体`;
+  const puin = state.group.peerUin || g.peerUin || '';
+  const gav = g.avatar || (isC2c ? (puin ? `avatars/${puin}.jpg` : '') : (state.group.name ? `avatars/group_${state.gid}.jpg` : ''));
   const gw = $('#group-avatar-wrap');
   if (gw) gw.outerHTML = avatarHtml(gav, g.name || state.gid, 'sm', 'group-avatar-wrap');
   state.lastGid[state.active] = state.gid;
@@ -1415,13 +1458,15 @@ function renderMembers() {
   }).filter((m) => !q || m._display.toLowerCase().includes(q) || String(m.name || '').toLowerCase().includes(q) || String(m.uin || '').includes(q))
     .sort((a, b) => roleRank(a.role) - roleRank(b.role) || b._msgs - a._msgs);
 
-  const gav = (state.groups[state.gid] && state.groups[state.gid].avatar) || `avatars/group_${state.gid}.jpg`;
+  const isC2c = g.chatType === 'c2c';
+  const puin = g.peerUin || (state.groups[state.gid] && state.groups[state.gid].peerUin) || '';
+  const gav = (state.groups[state.gid] && state.groups[state.gid].avatar) || (isC2c ? (puin ? `avatars/${puin}.jpg` : '') : `avatars/group_${state.gid}.jpg`);
   let html = `<div class="members-page">
     <div class="group-hero">
       ${avatarHtml(gav, g.name || state.gid, 'lg')}
       <div class="group-hero-info">
         <h3>${esc(g.name || state.gid)}</h3>
-        <div class="sub">群号 ${esc(state.gid)}${firstTs ? ` · ${fmtDate(firstTs)} 至 ${fmtDate(lastTs)}` : ''}</div>
+        <div class="sub">${isC2c ? ('私聊 · QQ ' + esc(puin || state.gid)) : ('群号 ' + esc(state.gid))}${firstTs ? ` · ${fmtDate(firstTs)} 至 ${fmtDate(lastTs)}` : ''}</div>
       </div>
     </div>
     <div class="stat-grid">
@@ -1484,7 +1529,7 @@ function lbStageEl() { return $('#lb-stage'); }
 function lbSize() { const st = lbStageEl(); return { w: st.clientWidth, h: st.clientHeight }; }
 function lbBase() {
   const img = $('#lb-cur-img'); const { w, h } = lbSize();
-  const iw = img.clientWidth || 1, ih = img.clientHeight || 1;
+  const iw = img.offsetWidth || img.clientWidth || 1, ih = img.offsetHeight || img.clientHeight || 1;
   return { left: (w - iw) / 2, top: (h - ih) / 2, w: iw, h: ih, sw: w, sh: h };
 }
 function lbClamp(tx, ty, s) {
@@ -1492,8 +1537,12 @@ function lbClamp(tx, ty, s) {
   const b = lbBase();
   let nx = tx, ny = ty;
   const visW = b.w * s, visH = b.h * s;
-  if (visW <= b.sw) nx = 0; else { const minX = b.sw - (b.left + visW), maxX = -b.left; nx = Math.min(maxX, Math.max(minX, nx)); }
-  if (visH <= b.sh) ny = 0; else { const minY = b.sh - (b.top + visH), maxY = -b.top; ny = Math.min(maxY, Math.max(minY, ny)); }
+  // With transform-origin: 0 0, image rect is [b.left + tx, b.left + tx + visW].
+  // When smaller than viewport, center mathematically instead of clamping to 0 (which pushed tall/wide images off-center!).
+  if (visW <= b.sw) nx = (b.sw - visW) / 2 - b.left;
+  else { const minX = b.sw - (b.left + visW), maxX = -b.left; nx = Math.min(maxX, Math.max(minX, nx)); }
+  if (visH <= b.sh) ny = (b.sh - visH) / 2 - b.top;
+  else { const minY = b.sh - (b.top + visH), maxY = -b.top; ny = Math.min(maxY, Math.max(minY, ny)); }
   return { tx: nx, ty: ny };
 }
 function lbApplyZoom(animate) {
@@ -1552,8 +1601,12 @@ function closeLightbox() { overlayClose('lightbox'); }
 
 function lbToggleZoom(px, py) {
   const b = lbBase();
+  if (b.w <= 1 || b.h <= 1) return;
   if (lbState.scale > 1.05) { lbResetZoom(); return; }
-  const s = 2.5;
+  // Adaptive double-tap zoom: wide images zoom past viewport height so vertical panning works;
+  // tall images zoom past viewport width so horizontal panning works and long screenshots stay readable.
+  const fitOther = b.w > b.h ? (b.sh / b.h) * 1.1 : (b.sw / b.w) * 1.1;
+  const s = Math.min(5, Math.max(2.6, fitOther));
   const mx = (px - b.left - lbState.tx) / lbState.scale;
   const my = (py - b.top - lbState.ty) / lbState.scale;
   const c = lbClamp(px - b.left - mx * s, py - b.top - my * s, s);
@@ -1777,7 +1830,8 @@ async function openSettings() {
   <div class="set-group"><h4>数据与存储</h4>
     <div class="set-card">
       <div class="set-row"><div><div>私有归档占用</div><div class="desc" id="vault-stats-desc">正在统计…</div></div><span class="hint" id="vault-stats-size">—</span></div>
-      <div class="set-row"><div><div>导出当前群</div><div class="desc">消息、媒体与画质索引打包为 .zip</div></div><button class="btn secondary" id="export-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
+      <div class="set-row"><div><div>导出当前会话 (.zip)</div><div class="desc">消息、媒体与画质索引打包，可用于跨设备/跨账号导入</div></div><button class="btn secondary" id="export-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
+      <div class="set-row"><div><div>导出独立 HTML 阅读包</div><div class="desc">生成单个离线 .html（含图片、搜索与深色模式），电脑/手机浏览器直接打开</div></div><button class="btn secondary" id="export-html-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
       <div class="set-row"><div><div>导入归档包</div><div class="desc">高画质感知合并，不降级已有原图</div></div><button class="btn secondary" id="import-btn">导入</button></div>
       <div class="set-row"><div><div>永久删除管理</div><div class="desc">当前忽略 ${igCount} 张图片，可随时恢复</div></div><button class="btn secondary" id="ignored-btn">管理</button></div>
       <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">只补缺失不删改，QQ 是否识别不保证</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
@@ -1817,6 +1871,10 @@ async function openSettings() {
   $('#export-btn', body).addEventListener('click', () => {
     if (window.QQVaultBridge && window.QQVaultBridge.exportGroup) window.QQVaultBridge.exportGroup(state.active, state.gid);
     else toast('导出功能在 App 内可用');
+  });
+  $('#export-html-btn', body).addEventListener('click', () => {
+    if (window.QQVaultBridge && window.QQVaultBridge.exportHtml) window.QQVaultBridge.exportHtml(state.active, state.gid);
+    else toast('独立 HTML 导出在 App 内可用');
   });
   $('#import-btn', body).addEventListener('click', () => {
     if (window.QQVaultBridge && window.QQVaultBridge.importArchive) window.QQVaultBridge.importArchive();

@@ -25,7 +25,7 @@ public final class MainActivity extends Activity {
     private LocalServer server;
     private String pendingExportUin, pendingExportGid, pendingExportName;
     private boolean pendingImport = false;
-    private static final int REQ_EXPORT = 7101, REQ_IMPORT = 7102, REQ_DEBUG = 7103;
+    private static final int REQ_EXPORT = 7101, REQ_IMPORT = 7102, REQ_DEBUG = 7103, REQ_HTML = 7104;
     private boolean pendingDebug = false;
 
     @Override protected void onCreate(Bundle b) {
@@ -107,6 +107,19 @@ public final class MainActivity extends Activity {
                     i.putExtra(Intent.EXTRA_TITLE, name);
                     pendingExportUin = uin; pendingExportGid = gid; pendingExportName = name;
                     startActivityForResult(i, REQ_EXPORT);
+                } catch (Exception e) { toast("无法打开保存对话框"); }
+            });
+        }
+        @JavascriptInterface public void exportHtml(String uin, String gid) {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("text/html");
+                    String name = "qqvault-" + gid + "-" + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(new java.util.Date()) + ".html";
+                    i.putExtra(Intent.EXTRA_TITLE, name);
+                    pendingExportUin = uin; pendingExportGid = gid; pendingExportName = name;
+                    startActivityForResult(i, REQ_HTML);
                 } catch (Exception e) { toast("无法打开保存对话框"); }
             });
         }
@@ -229,6 +242,16 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> toast("导出完成"));
                 } catch (Exception e) { runOnUiThread(() -> toast("导出失败: " + e.getMessage())); }
             }, "qqv-export").start();
+        } else if (req == REQ_HTML) {
+            final String uin = pendingExportUin, gid = pendingExportGid;
+            toast("正在生成离线 HTML 阅读包…");
+            new Thread(() -> {
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    if (os == null) throw new RuntimeException("无法写入");
+                    HtmlExporter.export(MainActivity.this, uin, gid, os);
+                    runOnUiThread(() -> toast("独立 HTML 导出完成"));
+                } catch (Exception e) { runOnUiThread(() -> toast("导出 HTML 失败: " + e.getMessage())); }
+            }, "qqv-html").start();
         } else if (req == REQ_IMPORT) {
             new Thread(() -> {
                 try (InputStream is = getContentResolver().openInputStream(uri)) {

@@ -106,6 +106,10 @@ body[data-mode="dark"] .ic-moon{display:none}
 }
 .sb-mini-link{font-size:12px;color:var(--accent);font-weight:500;padding:2px 6px;border-radius:6px}
 .sb-mini-link:active{background:var(--accent-soft)}
+.sb-chat-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:0 6px 8px}
+.sb-ctab{font-size:11.5px;padding:4px 0;border-radius:8px;background:var(--panel-2);border:1px solid var(--line);color:var(--muted);font-weight:500}
+.sb-ctab.active{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+.sb-c2c-tag{display:inline-block;font-size:9.5px;padding:0 4px;border-radius:4px;background:var(--accent-soft);color:var(--accent);margin-right:4px;vertical-align:middle;font-weight:600}
 
 .sb-group-filter{padding:0 6px 8px}
 .sb-group-filter input{
