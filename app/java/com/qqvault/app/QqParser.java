@@ -29,7 +29,14 @@ final class QqParser {
         JSONArray groups = new JSONArray();
         JSONArray fullGroups = new JSONArray();
         Map<String, MediaRef> media = new LinkedHashMap<>();
+        Map<String, JSONArray> forwardByResid = new HashMap<>();
+        Map<String, JSONArray> forwardByPreview = new HashMap<>();
+        int nestedInlineResolved = 0;
+        int nestedResidResolved = 0;
+        int nestedPreviewResolved = 0;
     }
+
+    private static final JSONArray AMBIGUOUS_ITEMS = new JSONArray();
 
     // ---------- CRC64 (QQ cache file name rule) ----------
     private static long[] crcTable;
@@ -68,6 +75,11 @@ final class QqParser {
 
     // ---------- content parsing ----------
     static JSONObject parseContent(List<ProtoReader.Field> sfs, Result res, byte[] forwardBlob) {
+        return parseContent(sfs, res, forwardBlob, null, 0);
+    }
+
+    static JSONObject parseContent(List<ProtoReader.Field> sfs, Result res, byte[] forwardBlob,
+                                   List<ProtoReader.Field> nested40900, int depth) {
         Map<Integer, List<ProtoReader.Field>> m = ProtoReader.byNum(sfs);
         long ct = ProtoReader.num(m, 45002, -1);
         JSONObject seg = new JSONObject();
@@ -116,7 +128,10 @@ final class QqParser {
                         if (n != null && n.has("text")) news.put(n.optString("text"));
                     }
                     String resid = ProtoReader.str(m, 47904, "");
-                    if (resid.isEmpty()) resid = detail.optString("resid", detail.optString("uniseq", ""));
+                    if (resid.isEmpty()) resid = detail.optString("resid", "");
+                    if (resid.isEmpty()) resid = detail.optString("m_resid", "");
+                    if (resid.isEmpty()) resid = detail.optString("uniseq", "");
+                    if (resid.isEmpty()) resid = detail.optString("fileName", "");
                     seg.put("resid", resid);
                     String title = meta.optString("desc", "");
                     if (title.isEmpty()) title = meta.optString("prompt", "");
@@ -127,10 +142,6 @@ final class QqParser {
                     seg.put("summary", detail.optString("summary", ""));
                     seg.put("items", new JSONArray());
                     seg.put("status", "preview-only");
-                    if (forwardBlob != null && forwardBlob.length > 0) {
-                        JSONArray items = parse40900(forwardBlob, res);
-                        if (items.length() > 0) { seg.put("items", items); seg.put("status", "items"); }
-                    }
                 } else {
                     String xml = ProtoReader.str(m, 48602, "");
                     String brief = "";
@@ -147,13 +158,35 @@ final class QqParser {
                     JSONArray pv = new JSONArray();
                     for (int i = 1; i < titles.size(); i++) pv.put(titles.get(i));
                     if (pv.length() == 0 && !brief.isEmpty()) pv.put(brief);
-                    seg.put("resid", ProtoReader.str(m, 48601, ""));
+                    String resid = ProtoReader.str(m, 48601, "");
+                    if (resid.isEmpty()) {
+                        java.util.regex.Matcher rm = java.util.regex.Pattern.compile("(?:m_resid|resid|m_fileName)=\"([^\"]+)\"").matcher(xml);
+                        if (rm.find()) resid = rm.group(1);
+                    }
+                    seg.put("resid", resid);
                     seg.put("title", title.isEmpty() ? "[旧版合并转发]" : title);
                     seg.put("preview", pv);
                     seg.put("source", "");
                     seg.put("summary", brief);
                     seg.put("items", new JSONArray());
                     seg.put("status", pv.length() == 0 && title.isEmpty() ? "missing" : "preview-only");
+                }
+                if (forwardBlob != null && forwardBlob.length > 0) {
+                    JSONArray items = parse40900(forwardBlob, res, depth);
+                    if (items.length() > 0) {
+                        seg.put("items", items);
+                        seg.put("status", "items");
+                        indexForwardSegment(seg, res);
+                    }
+                } else if (nested40900 != null && !nested40900.isEmpty()) {
+                    JSONArray items = parse40900Fields(nested40900, res, depth);
+                    if (items.length() > 0) {
+                        seg.put("items", items);
+                        seg.put("status", "items");
+                        seg.put("resolvedBy", "inline");
+                        res.nestedInlineResolved++;
+                        indexForwardSegment(seg, res);
+                    }
                 }
             } else if (ct == 7) {
                 seg.put("k", "reply");
@@ -218,14 +251,27 @@ final class QqParser {
     }
 
     static JSONArray parse40900(byte[] blob, Result res) {
-        JSONArray items = new JSONArray();
-        if (blob == null || blob.length == 0) return items;
+        return parse40900(blob, res, 0);
+    }
+
+    static JSONArray parse40900(byte[] blob, Result res, int depth) {
+        if (blob == null || blob.length == 0 || depth > 6) return new JSONArray();
         try {
-            List<ProtoReader.Field> outer = ProtoReader.parse(blob);
+            return parse40900Fields(ProtoReader.parse(blob), res, depth);
+        } catch (Exception ignored) {
+            return new JSONArray();
+        }
+    }
+
+    static JSONArray parse40900Fields(List<ProtoReader.Field> outer, Result res, int depth) {
+        JSONArray items = new JSONArray();
+        if (outer == null || outer.isEmpty() || depth > 6) return items;
+        try {
             for (ProtoReader.Field f : outer) {
                 if (f.num != 40900 || f.b == null) continue;
                 List<ProtoReader.Field> cf = ProtoReader.parse(f.b);
                 Map<Integer, List<ProtoReader.Field>> cd = ProtoReader.byNum(cf);
+                List<ProtoReader.Field> child40900 = cd.get(40900);
                 JSONObject item = new JSONObject();
                 item.put("id", String.valueOf(ProtoReader.num(cd, 40001, 0)));
                 item.put("ts", ProtoReader.num(cd, 40050, 0));
@@ -237,7 +283,7 @@ final class QqParser {
                 JSONArray segs = new JSONArray();
                 for (ProtoReader.Field k : cf) {
                     if (k.num != 40800 || k.b == null) continue;
-                    segs.put(parseContent(ProtoReader.parse(k.b), res, null));
+                    segs.put(parseContent(ProtoReader.parse(k.b), res, null, child40900, depth + 1));
                 }
                 if (segs.length() == 0) {
                     JSONObject u = new JSONObject(); u.put("k", "unknown");
@@ -249,6 +295,189 @@ final class QqParser {
             }
         } catch (Exception ignored) {}
         return items;
+    }
+
+    // ---------- local nested-forward index (resid + strict unique preview signature) ----------
+    static String forwardPreviewKey(JSONObject seg) {
+        if (seg == null) return null;
+        JSONArray pv = seg.optJSONArray("preview");
+        if (pv == null || pv.length() < 2) return null;
+        StringBuilder norm = new StringBuilder();
+        StringBuilder meaningful = new StringBuilder();
+        for (int i = 0; i < pv.length() && i < 4; i++) {
+            String line = pv.optString(i, "").trim();
+            if (line.isEmpty()) continue;
+            norm.append(line).append('\n');
+            // Strip sender prefix ("xxx:") and generic placeholders to ensure non-trivial text
+            int colon = line.indexOf(':');
+            if (colon < 0) colon = line.indexOf('：');
+            String body = (colon >= 0 && colon < 24) ? line.substring(colon + 1) : line;
+            body = body.replace("[图片]", "").replace("[视频]", "").replace("[聊天记录]", "").replace("[表情]", "").replace("[动画表情]", "").trim();
+            meaningful.append(body);
+        }
+        if (meaningful.length() < 8) return null;
+        String title = seg.optString("title", "").trim();
+        String summary = seg.optString("summary", "").trim();
+        return title + "|" + summary + "|" + norm.toString();
+    }
+
+    static void indexForwardSegment(JSONObject seg, Result res) {
+        if (seg == null || res == null) return;
+        JSONArray items = seg.optJSONArray("items");
+        if (items == null || items.length() == 0) return;
+        String resid = seg.optString("resid", "").trim();
+        if (!resid.isEmpty() && !res.forwardByResid.containsKey(resid)) {
+            res.forwardByResid.put(resid, items);
+        }
+        String pk = forwardPreviewKey(seg);
+        if (pk != null) {
+            JSONArray existing = res.forwardByPreview.get(pk);
+            if (existing == null) {
+                res.forwardByPreview.put(pk, items);
+            } else if (existing != AMBIGUOUS_ITEMS) {
+                if (existing.length() != items.length() || !existing.toString().equals(items.toString())) {
+                    res.forwardByPreview.put(pk, AMBIGUOUS_ITEMS);
+                }
+            }
+        }
+    }
+
+    private static void indexExtraTableForwards(SQLiteDatabase nt, Result res) {
+        for (String table : new String[]{"c2c_temp_msg_table", "discuss_msg_table", "dataline_msg_table"}) {
+            Cursor c = null;
+            try {
+                if (!hasColumn(nt, table, "40800") || !hasColumn(nt, table, "40900")) continue;
+                c = nt.rawQuery("select \"40800\",\"40900\" from \"" + table + "\" where \"40900\" is not null and length(\"40900\") > 0", null);
+                while (c.moveToNext()) {
+                    byte[] blob = c.isNull(0) ? null : c.getBlob(0);
+                    byte[] fwd = c.isNull(1) ? null : c.getBlob(1);
+                    if (blob != null && fwd != null && fwd.length > 0) parseMsgBody(blob, fwd, res);
+                }
+            } catch (Exception ignored) {
+            } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
+        }
+    }
+
+    private static void indexArchiveSegs(JSONArray segs, Result res) {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
+            if (!"forward".equals(s.optString("k"))) continue;
+            JSONArray items = s.optJSONArray("items");
+            if (items != null && items.length() > 0) {
+                indexForwardSegment(s, res);
+                for (int j = 0; j < items.length(); j++) {
+                    JSONObject it = items.optJSONObject(j);
+                    if (it != null) indexArchiveSegs(it.optJSONArray("segments"), res);
+                }
+            }
+        }
+    }
+
+    private static void registerMediaFromSegs(JSONArray segs, Result res) {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
+            String k = s.optString("k");
+            if ("image".equals(k)) {
+                String md5 = s.optString("md5", "");
+                if (!md5.isEmpty()) registerImage(md5, s.optString("name", ""), res);
+            } else if ("video".equals(k)) {
+                String md5 = s.optString("md5", "");
+                if (!md5.isEmpty()) registerVideo(md5, res);
+            } else if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) {
+                    JSONObject it = items.optJSONObject(j);
+                    if (it != null) registerMediaFromSegs(it.optJSONArray("segments"), res);
+                }
+            }
+        }
+    }
+
+    /** Resolve nested forwards using global resid index (exact) and unique preview fingerprint across all QQ tables & archived vault. */
+    static void resolveNestedForwards(Result res, File vaultDir) {
+        if (res == null) return;
+        // Also index previously archived forwards across all profiles in vault (handles expired QQ DB rows)
+        if (vaultDir != null && vaultDir.isDirectory()) {
+            File[] pdirs = new File(vaultDir, "profiles").listFiles();
+            if (pdirs != null) for (File pd : pdirs) {
+                File[] gfs = new File(pd, "groups").listFiles();
+                if (gfs == null) continue;
+                for (File gf : gfs) {
+                    if (!gf.getName().endsWith(".json")) continue;
+                    JSONObject g = SyncEngine.readJson(gf);
+                    if (g == null) continue;
+                    JSONArray msgs = g.optJSONArray("messages");
+                    if (msgs != null) for (int i = 0; i < msgs.length(); i++) {
+                        JSONObject m = msgs.optJSONObject(i);
+                        if (m != null) indexArchiveSegs(m.optJSONArray("segments"), res);
+                    }
+                }
+            }
+        }
+        // Now recursively resolve any preview-only forward segments in parsed groups/chats
+        for (int i = 0; i < res.fullGroups.length(); i++) {
+            JSONObject g = res.fullGroups.optJSONObject(i);
+            if (g == null) continue;
+            JSONArray msgs = g.optJSONArray("messages");
+            if (msgs == null) continue;
+            for (int j = 0; j < msgs.length(); j++) {
+                JSONObject m = msgs.optJSONObject(j);
+                if (m != null) resolveSegs(m.optJSONArray("segments"), res, new java.util.HashSet<>(), 0);
+            }
+        }
+    }
+
+    private static void resolveSegs(JSONArray segs, Result res, java.util.Set<String> visited, int depth) {
+        if (segs == null || depth > 6) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
+            if (!"forward".equals(s.optString("k"))) continue;
+            String resid = s.optString("resid", "").trim();
+            JSONArray items = s.optJSONArray("items");
+            boolean empty = items == null || items.length() == 0;
+            String addedKey = null;
+            if (empty) {
+                JSONArray matched = null;
+                String by = null;
+                if (!resid.isEmpty() && !visited.contains("r:" + resid)) {
+                    matched = res.forwardByResid.get(resid);
+                    if (matched != null && matched.length() > 0) { by = "resid"; addedKey = "r:" + resid; }
+                }
+                if (matched == null) {
+                    String pk = forwardPreviewKey(s);
+                    if (pk != null && !visited.contains("p:" + pk)) {
+                        JSONArray cand = res.forwardByPreview.get(pk);
+                        if (cand != null && cand != AMBIGUOUS_ITEMS && cand.length() > 0) {
+                            matched = cand; by = "preview"; addedKey = "p:" + pk;
+                        }
+                    }
+                }
+                if (matched != null) {
+                    try {
+                        JSONArray copy = new JSONArray(matched.toString());
+                        s.put("items", copy);
+                        s.put("status", "items");
+                        s.put("resolvedBy", by);
+                        if ("resid".equals(by)) res.nestedResidResolved++;
+                        else res.nestedPreviewResolved++;
+                        registerMediaFromSegs(copy, res);
+                        items = copy;
+                    } catch (Exception ignored) {}
+                }
+            } else if (!resid.isEmpty()) {
+                addedKey = "r:" + resid;
+            }
+            if (items != null && items.length() > 0) {
+                if (addedKey != null) visited.add(addedKey);
+                for (int j = 0; j < items.length(); j++) {
+                    JSONObject it = items.optJSONObject(j);
+                    if (it != null) resolveSegs(it.optJSONArray("segments"), res, visited, depth + 1);
+                }
+                if (addedKey != null) visited.remove(addedKey);
+            }
+        }
     }
 
     // ---------- main ----------
@@ -392,6 +621,8 @@ final class QqParser {
 
             // private chats (c2c_msg_table)
             parseC2cChats(nt, uin, uid, profile.optString("nickname", ""), profilesByUid, profilesByUin, res);
+            // index any remaining tables (temp c2c, discuss, dataline) for global resid/preview lookup
+            indexExtraTableForwards(nt, res);
         } finally {
             try { gi.close(); } catch (Exception e) {}
             try { pi.close(); } catch (Exception e) {}

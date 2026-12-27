@@ -253,6 +253,17 @@ final class SyncEngine {
         Identity id = findIdentity(sync);
         log("账号 " + id.uin + " / " + id.uid + " / " + id.ntDirName);
         File ntDir = new File(id.ntDirPath);
+        if (DEBUG_LOG) {
+            File[] dbs = ntDir.listFiles();
+            if (dbs != null) {
+                StringBuilder dlist = new StringBuilder();
+                for (File df : dbs) if (df.isFile() && df.getName().endsWith(".db")) {
+                    if (dlist.length() > 0) dlist.append(", ");
+                    dlist.append(df.getName()).append("(").append(df.length() / 1024).append("K)");
+                }
+                dlog("DEBUG nt_db 库列表: " + dlist);
+            }
+        }
         File plainDir = new File(sync, "plain"); plainDir.mkdirs();
         String uidHash = md5hex(id.uid);
         for (String name : new String[]{"nt_msg", "group_info", "profile_info"}) {
@@ -270,7 +281,11 @@ final class SyncEngine {
 
         phase = "解析消息与转发";
         QqParser.Result res = QqParser.parse(plainDir, id.uin, id.uid);
-        log("解析完成: " + res.groups.length() + " 个群, " + res.media.size() + " 个媒体引用");
+        QqParser.resolveNestedForwards(res, vault);
+        int nestedTotal = res.nestedInlineResolved + res.nestedResidResolved + res.nestedPreviewResolved;
+        log("解析完成: " + res.groups.length() + " 个会话, " + res.media.size() + " 个媒体引用; 本地转发索引 "
+                + res.forwardByResid.size() + " 条"
+                + (nestedTotal > 0 ? (", 精确还原嵌套 " + nestedTotal + " 条(内嵌:" + res.nestedInlineResolved + " resid:" + res.nestedResidResolved + " 唯一摘要:" + res.nestedPreviewResolved + ")") : ""));
         Snap snap = new Snap();
         snap.filesDir = filesDir; snap.sync = sync; snap.scripts = scripts; snap.plainDir = plainDir; snap.id = id; snap.res = res;
         return snap;

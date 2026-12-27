@@ -43,6 +43,9 @@
 - 2026-12-27 v1.1.0 升级验证：
   - 新增私聊（`c2c_msg_table`）解析与前端群聊/私聊分组选择与展示；新增独立单文件离线 HTML 阅读包导出（`HtmlExporter`）；新增后台定时同步数据库指纹增量检测；修复群头像 URL（`p.qlogo.cn/gh/<gid>/<gid>/640`）与 `If-Modified-Since` 刷新同步；修复 Lightbox 双击放大横竖图居中与四向平移 Bug；更换类原生 Material You 自适应图标。
   - 构建（`qqvault.apk` 128KB，v1.1.0 / versionCode 2，含 Material You 自适应图标）+ 前端 DOM/语法校验 + Lightbox 宽图/超宽图/长竖图缩放居中与四向平移数学校验全部通过。
+- 2026-12-27 v1.1.1 嵌套转发本地精确关联（纯只读无 Hook）：
+  - `QqParser` 补齐 `parse40900` 内嵌多层嵌套递归、旧版转发（ct=16）`40900` 与 XML `m_resid` 提取、全库 5 张聊天表 + 本地已归档 `vault` 的全局 `resid` 索引与严格唯一摘要指纹匹配；还原后自动注册子图/子视频进 `res.media` 以便原画质同步。
+  - 调试日志新增打印 `nt_db` 目录下所有 `.db` 文件名与体积，便于排查 QQ 其他缓存库。
 
 ## 已知未验证/限制
 

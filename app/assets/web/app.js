@@ -1182,8 +1182,9 @@ function openForward(seg, msg) {
   const walkImgs = (segs) => { for (const s of segs || []) { if (s.k === 'image' && s.file && s.status === 'ok') images.push({ file: s.file, caption: '', md5: s.md5, quality: s.quality || '', msgId: topMsgId }); if (s.k === 'forward') for (const it of s.items || []) walkImgs(it.segments); } };
   walkImgs([seg]);
   for (const inf of inferred) if (inf.file && inf.status === 'ok' && !images.some((x) => x.file === inf.file)) images.push({ file: inf.file, caption: inf.caption || '嵌套转发推断', md5: inf.md5, quality: 'inferred', msgId: topMsgId, inferred: true });
+  const resolvedNote = seg.resolvedBy === 'resid' ? ' · 本地 resid 精确还原' : seg.resolvedBy === 'preview' ? ' · 本地历史转发唯一匹配' : seg.resolvedBy === 'inline' ? ' · 本地内嵌嵌套还原' : '';
   let html = `<div class="fwd-sheet">
-    <div class="fwd-head"><div class="title">${esc(seg.title || '聊天记录')}</div><div class="sub">${esc(seg.source || '')}${seg.summary ? ' · ' + esc(seg.summary) : ''}</div></div>`;
+    <div class="fwd-head"><div class="title">${esc(seg.title || '聊天记录')}</div><div class="sub">${esc(seg.source || '')}${seg.summary ? ' · ' + esc(seg.summary) : ''}${resolvedNote}</div></div>`;
   if (!items.length) {
     html += `<div class="fwd-preview" style="padding:0 6px">${(seg.preview || []).map((t) => `<div style="white-space:normal;padding:3px 0">${esc(t)}</div>`).join('') || '<div class="hint">这条转发在本地没有可还原的明细（旧版转发或未缓存）。</div>'}`;
     if (inferred.length) {
