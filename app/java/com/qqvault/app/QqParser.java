@@ -31,6 +31,8 @@ final class QqParser {
         Map<String, MediaRef> media = new LinkedHashMap<>();
         Map<String, JSONArray> forwardByResid = new HashMap<>();
         Map<String, JSONArray> forwardByPreview = new HashMap<>();
+        Map<String, String> nameByUid = new HashMap<>();
+        Map<String, String> nameByUin = new HashMap<>();
         int nestedInlineResolved = 0;
         int nestedResidResolved = 0;
         int nestedPreviewResolved = 0;
@@ -90,11 +92,21 @@ final class QqParser {
                 ProtoReader.Field md5f = ProtoReader.first(m, 45406);
                 String md5 = md5f == null ? "" : hex(md5f.b);
                 String name = ProtoReader.str(m, 45402, "");
+                String fileExt = ProtoReader.str(m, 45419, "");
+                String localPath = ProtoReader.str(m, 45812, "");
+                String filePath = ProtoReader.str(m, 45403, "");
+                long subType = ProtoReader.num(m, 45410, 0);
+                if (subType == 0) subType = ProtoReader.num(m, 45414, 0);
                 seg.put("k", "image"); seg.put("md5", md5); seg.put("name", name);
+                if (!fileExt.isEmpty()) seg.put("ext", fileExt);
                 seg.put("w", ProtoReader.num(m, 45411, 0)); seg.put("h", ProtoReader.num(m, 45412, 0));
                 seg.put("size", ProtoReader.num(m, 45405, 0));
                 seg.put("quality", ""); seg.put("status", "missing");
-                if (!md5.isEmpty()) registerImage(md5, name, res);
+                String lowerName = name.toLowerCase();
+                String lowerPath = (localPath + " " + filePath).toLowerCase();
+                boolean isEmoji = subType == 1 || lowerName.endsWith(".gif") || lowerPath.contains("emoji") || lowerPath.contains("diskcache") || lowerPath.contains("fav");
+                if (isEmoji) seg.put("isEmoji", true);
+                if (!md5.isEmpty()) registerImage(md5, name, fileExt, localPath, filePath, res);
             } else if (ct == 5) {
                 ProtoReader.Field md5f = ProtoReader.first(m, 45406);
                 String md5 = md5f == null ? "" : hex(md5f.b);
@@ -110,9 +122,11 @@ final class QqParser {
                 seg.put("md5", md5f == null ? "" : md5f.b == null ? "" : hex(md5f.b));
                 seg.put("status", "hook");
             } else if (ct == 8) {
-                String txt = ProtoReader.str(m, 80900, "");
-                if (txt.isEmpty()) txt = ProtoReader.str(m, 80824, "");
-                seg.put("k", "system"); seg.put("text", txt);
+                String txt = parseGrayTip(sfs, m, res);
+                seg.put("k", "system");
+                seg.put("text", txt.isEmpty() ? "系统消息" : txt);
+                if (txt.contains("戳") || txt.contains("拍了拍") || txt.contains("拍一拍")) seg.put("subtype", "poke");
+                else if (txt.contains("回应") || txt.contains("贴了") || txt.contains("表情")) seg.put("subtype", "reaction");
             } else if (ct == 10 || ct == 16) {
                 seg.put("k", "forward");
                 if (ct == 10) {
@@ -190,21 +204,69 @@ final class QqParser {
                 }
             } else if (ct == 7) {
                 seg.put("k", "reply");
+                long rMsgId = ProtoReader.num(m, 47401, 0);
+                if (rMsgId != 0) seg.put("replyMsgId", String.valueOf(rMsgId));
                 seg.put("seq", ProtoReader.num(m, 47402, 0));
                 long ts = ProtoReader.num(m, 47404, 0);
                 if (ts == 0) ts = ProtoReader.num(m, 47403, 0);
                 seg.put("ts", ts);
-                seg.put("targetId", ProtoReader.num(m, 47422, 0));
-                seg.put("summary", ProtoReader.str(m, 47413, ""));
+                long tid = ProtoReader.num(m, 47422, 0);
+                seg.put("targetId", tid == 0 ? "" : String.valueOf(tid));
+                String sum = ProtoReader.str(m, 47413, "");
+                if (sum.isEmpty()) sum = ProtoReader.str(m, 47713, "");
+                String sUid = ProtoReader.str(m, 47703, "");
+                String sName = ProtoReader.str(m, 47421, "");
+                if (sName.isEmpty()) sName = ProtoReader.str(m, 47706, "");
+                if (sName.isEmpty()) sName = ProtoReader.str(m, 47705, "");
+                if (sName.isEmpty() && !sUid.isEmpty() && res != null) sName = res.nameByUid.getOrDefault(sUid, "");
+                if (sum.isEmpty()) {
+                    ProtoReader.Field refF = ProtoReader.first(m, 47710);
+                    if (refF != null && refF.b != null) sum = extractRefSnippet(refF.b);
+                }
+                if (!sName.isEmpty()) seg.put("senderName", sName);
+                if (!sUid.isEmpty()) seg.put("senderUid", sUid);
+                seg.put("summary", sum);
             } else if (ct == 6) {
-                seg.put("k", "face"); seg.put("id", ProtoReader.num(m, 47601, 0));
-                seg.put("text", ProtoReader.str(m, 47602, ""));
+                seg.put("k", "face");
+                seg.put("id", ProtoReader.num(m, 47601, 0));
+                String ft = ProtoReader.str(m, 47602, "");
+                if (ft.isEmpty()) ft = ProtoReader.str(m, 45815, "");
+                if (ft.isEmpty()) ft = ProtoReader.str(m, 80900, "");
+                seg.put("text", ft);
+                long ftype = ProtoReader.num(m, 47605, 0);
+                if (ftype != 0) seg.put("faceType", ftype);
             } else if (ct == 4) {
                 seg.put("k", "voice"); seg.put("status", "hook");
             } else if (ct == 9) {
                 seg.put("k", "redpacket"); seg.put("status", "hook");
             } else if (ct == 11) {
-                seg.put("k", "sticker"); seg.put("status", "hook");
+                seg.put("k", "sticker");
+                String txt = ProtoReader.str(m, 80900, "");
+                if (txt.isEmpty()) txt = ProtoReader.str(m, 45815, "");
+                if (txt.isEmpty()) txt = ProtoReader.str(m, 47602, "");
+                if (txt.isEmpty()) txt = ProtoReader.str(m, 45402, "");
+                seg.put("text", txt);
+                ProtoReader.Field md5f = ProtoReader.first(m, 45406);
+                String md5 = md5f == null ? "" : hex(md5f.b);
+                String localPath = ProtoReader.str(m, 45812, "");
+                String filePath = ProtoReader.str(m, 45403, "");
+                String name = ProtoReader.str(m, 45402, "");
+                String fileExt = ProtoReader.str(m, 45419, "");
+                if (!md5.isEmpty()) {
+                    seg.put("md5", md5);
+                    if (!name.isEmpty()) seg.put("name", name);
+                    if (!fileExt.isEmpty()) seg.put("ext", fileExt);
+                    registerImage(md5, name, fileExt, localPath, filePath, res);
+                }
+                seg.put("status", "hook");
+            } else if (ct == 21) {
+                seg.put("k", "system");
+                String desc = ProtoReader.str(m, 48153, "");
+                if (desc.isEmpty()) desc = ProtoReader.str(m, 48157, "");
+                long dur = ProtoReader.num(m, 48152, 0);
+                if (desc.isEmpty()) desc = dur > 0 ? ("通话 · " + Math.round(dur / 1000.0) + " 秒") : "音视频通话";
+                seg.put("text", desc);
+                seg.put("subtype", "call");
             } else {
                 seg.put("k", "unknown"); seg.put("rawType", ct); seg.put("status", "hook");
             }
@@ -215,16 +277,211 @@ final class QqParser {
     }
 
     static void registerImage(String md5, String name, Result res) {
-        if (res.media.containsKey(md5)) return;
-        MediaRef r = new MediaRef(md5);
-        r.name = name == null ? "" : name;
-        String e = suffix(r.name); if (!e.isEmpty()) r.ext = e;
-        for (String folder : new String[]{"chatraw", "chatimg", "chatthumb"}) {
-            String fn = CacheName.cacheName(folder, md5.toUpperCase());
-            String sub = fn.length() >= 3 ? fn.substring(fn.length() - 3) : fn;
-            r.sources.add(new String[]{folder.replace("chat", ""), MEDIA_ROOT + "/chatpic/" + folder + "/" + sub + "/" + fn});
+        registerImage(md5, name, "", "", "", res);
+    }
+
+    static void registerImage(String md5, String name, String fileExt, String localPath, String filePath, Result res) {
+        if (md5 == null || md5.isEmpty() || res == null) return;
+        MediaRef r = res.media.get(md5);
+        if (r == null) {
+            r = new MediaRef(md5);
+            r.name = name == null ? "" : name;
+            String e = suffix(r.name);
+            if (e.isEmpty() && fileExt != null && fileExt.toLowerCase().matches("[a-z0-9]{2,5}")) e = fileExt.toLowerCase();
+            if (!e.isEmpty()) r.ext = e;
+            for (String folder : new String[]{"chatraw", "chatimg", "chatthumb"}) {
+                String fn = CacheName.cacheName(folder, md5.toUpperCase());
+                String sub = fn.length() >= 3 ? fn.substring(fn.length() - 3) : fn;
+                r.sources.add(new String[]{folder.replace("chat", ""), MEDIA_ROOT + "/chatpic/" + folder + "/" + sub + "/" + fn});
+            }
+            // Custom/favorite emoji & sticker fallback cache locations on QQ Android
+            String fnLow = CacheName.cacheName("chatimg", md5.toLowerCase());
+            String subLow = fnLow.length() >= 3 ? fnLow.substring(fnLow.length() - 3) : fnLow;
+            r.sources.add(new String[]{"img", MEDIA_ROOT + "/chatpic/chatimg/" + subLow + "/" + fnLow});
+            r.sources.add(new String[]{"img", MEDIA_ROOT + "/diskcache/" + md5});
+            r.sources.add(new String[]{"img", MEDIA_ROOT + "/diskcache/" + md5.toUpperCase()});
+            r.sources.add(new String[]{"img", MEDIA_ROOT + "/Emoji/" + md5});
+            res.media.put(md5, r);
         }
-        res.media.put(md5, r);
+        // If QQ DB recorded an explicit local cache path (45812 / 45403), add it as an extra source
+        if (localPath != null && localPath.startsWith("/") && !localPath.contains("..")) {
+            r.sources.add(new String[]{"img", localPath});
+        }
+        if (filePath != null && filePath.startsWith("/") && !filePath.contains("..") && !filePath.equals(localPath)) {
+            r.sources.add(new String[]{"img", filePath});
+        }
+    }
+
+    private static String extractRefSnippet(byte[] refBytes) {
+        try {
+            Map<Integer, List<ProtoReader.Field>> rm = ProtoReader.byNum(ProtoReader.parse(refBytes));
+            long rct = ProtoReader.num(rm, 45002, -1);
+            if (rct == 1) return ProtoReader.str(rm, 45101, "");
+            if (rct == 2) return "[图片]";
+            if (rct == 5) return "[视频]";
+            if (rct == 6) { String ft = ProtoReader.str(rm, 47602, ""); return ft.isEmpty() ? "[表情]" : "[" + ft.replaceFirst("^/", "") + "]"; }
+            if (rct == 10 || rct == 16) return "[聊天记录]";
+            if (rct == 11) { String mt = ProtoReader.str(rm, 80900, ""); return mt.isEmpty() ? "[表情包]" : mt; }
+            if (rct == 3) return "[文件] " + ProtoReader.str(rm, 45402, "");
+            if (rct == 4) return "[语音]";
+            String t = ProtoReader.str(rm, 45101, "");
+            if (!t.isEmpty()) return t;
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    static String resolveName(Result res, String uid, String uin, String fallback) {
+        if (fallback != null && !fallback.trim().isEmpty()) return fallback.trim();
+        if (res != null) {
+            if (uid != null && !uid.isEmpty()) {
+                String n = res.nameByUid.get(uid);
+                if (n != null && !n.isEmpty()) return n;
+            }
+            if (uin != null && !uin.isEmpty()) {
+                String n = res.nameByUin.get(uin);
+                if (n != null && !n.isEmpty()) return n;
+            }
+        }
+        return (uin != null && !uin.isEmpty()) ? uin : "";
+    }
+
+    private static String parseGrayTipJson(String raw, Result res) {
+        try {
+            JSONObject obj = new JSONObject(raw);
+            JSONArray items = obj.optJSONArray("items");
+            if (items == null) {
+                JSONObject data = obj.optJSONObject("data");
+                if (data != null) items = data.optJSONArray("items");
+            }
+            if (items != null && items.length() > 0) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.optJSONObject(i); if (it == null) continue;
+                    String type = it.optString("type", "");
+                    String txt = it.optString("txt", it.optString("text", ""));
+                    if ("qq".equals(type) || "user".equals(type)) {
+                        String nm = resolveName(res, it.optString("uid", ""), it.optString("uin", ""),
+                                !txt.isEmpty() ? txt : it.optString("nick", it.optString("nm", "")));
+                        if (!nm.isEmpty()) sb.append(nm);
+                    } else if (!txt.isEmpty()) {
+                        sb.append(txt);
+                    }
+                }
+                String out = sb.toString().trim();
+                if (!out.isEmpty()) return out;
+            }
+            String content = obj.optString("content", obj.optString("text", obj.optString("prompt", "")));
+            if (!content.isEmpty()) return content.trim();
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    private static String parseGrayTipXml(String xml, Result res) {
+        if (xml == null || !xml.contains("<")) return "";
+        StringBuilder sb = new StringBuilder();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<(nor|qq|url|img)\\b([^>]*)>|([^<]+)").matcher(xml);
+        while (m.find()) {
+            String tag = m.group(1);
+            String attrs = m.group(2);
+            String plain = m.group(3);
+            if (plain != null) {
+                String t = unescapeXml(plain).trim();
+                if (!t.isEmpty()) sb.append(t);
+                continue;
+            }
+            if (tag == null || attrs == null) continue;
+            if ("nor".equals(tag) || "url".equals(tag)) {
+                String txt = xmlAttr(attrs, "txt");
+                if (!txt.isEmpty()) sb.append(txt);
+            } else if ("qq".equals(tag)) {
+                String txt = xmlAttr(attrs, "txt");
+                if (txt.isEmpty()) txt = xmlAttr(attrs, "nick");
+                if (txt.isEmpty()) txt = xmlAttr(attrs, "nm");
+                String uin = xmlAttr(attrs, "uin");
+                String uid = xmlAttr(attrs, "uid");
+                String nm = resolveName(res, uid, uin, txt);
+                if (!nm.isEmpty()) sb.append(nm);
+            } else if ("img".equals(tag)) {
+                String alt = xmlAttr(attrs, "alt");
+                if (!alt.isEmpty()) sb.append(alt);
+            }
+        }
+        return sb.toString().replaceAll("\\s+", " ").trim();
+    }
+
+    private static String xmlAttr(String attrs, String key) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\b" + key + "=\"([^\"]*)\"").matcher(attrs);
+        return m.find() ? unescapeXml(m.group(1)) : "";
+    }
+
+    private static String unescapeXml(String s) {
+        return s.replace("&quot;", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'");
+    }
+
+    private static void collectGrayCandidates(List<ProtoReader.Field> fs, List<String> out, int depth) {
+        if (fs == null || depth > 4) return;
+        for (ProtoReader.Field f : fs) {
+            if (f.wire != 2 || f.b == null || f.b.length == 0) continue;
+            String s = new String(f.b, StandardCharsets.UTF_8).trim();
+            if (s.startsWith("{") && s.endsWith("}") && (s.contains("\"items\"") || s.contains("\"content\"") || s.contains("戳") || s.contains("拍"))) {
+                out.add(s);
+            } else if (s.contains("<gtip") || s.contains("<nor ") || s.contains("<qq ")) {
+                out.add(s);
+            } else if (f.num == 48210 || f.num == 48217 || f.num == 48218 || f.num == 80970 || f.num == 80983 || f.num == 47710 || f.num == 80903) {
+                try { collectGrayCandidates(ProtoReader.parse(f.b), out, depth + 1); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    static String parseGrayTip(List<ProtoReader.Field> sfs, Map<Integer, List<ProtoReader.Field>> m, Result res) {
+        String j = ProtoReader.str(m, 48271, "").trim();
+        if (j.startsWith("{")) {
+            String p = parseGrayTipJson(j, res);
+            if (!p.isEmpty()) return p;
+        }
+        String xml = ProtoReader.str(m, 48214, "").trim();
+        if (xml.contains("<")) {
+            String p = parseGrayTipXml(xml, res);
+            if (!p.isEmpty()) return p;
+        }
+        List<String> cands = new ArrayList<>();
+        collectGrayCandidates(sfs, cands, 0);
+        for (String c : cands) {
+            String p = c.startsWith("{") ? parseGrayTipJson(c, res) : parseGrayTipXml(c, res);
+            if (!p.isEmpty()) return p;
+        }
+        for (int tag : new int[]{80900, 80824, 80941, 80942, 45923, 47713, 47413}) {
+            String t = ProtoReader.str(m, tag, "").trim();
+            if (t.isEmpty()) continue;
+            if (t.startsWith("{")) { String p = parseGrayTipJson(t, res); if (!p.isEmpty()) return p; }
+            else if (t.contains("<gtip") || t.contains("<nor ")) { String p = parseGrayTipXml(t, res); if (!p.isEmpty()) return p; }
+            else return t;
+        }
+        return "";
+    }
+
+    static JSONArray parseReactions40062(byte[] blob) {
+        JSONArray out = new JSONArray();
+        if (blob == null || blob.length == 0) return out;
+        try {
+            for (ProtoReader.Field f : ProtoReader.parse(blob)) {
+                if (f.num != 40062 || f.b == null) continue;
+                Map<Integer, List<ProtoReader.Field>> sub = ProtoReader.byNum(ProtoReader.parse(f.b));
+                String eid = ProtoReader.str(sub, 48301, "").trim();
+                long flag = ProtoReader.num(sub, 48302, 1);
+                long count = ProtoReader.num(sub, 48303, 0);
+                boolean isSelf = ProtoReader.num(sub, 48304, 0) != 0;
+                if (!eid.isEmpty() && count > 0) {
+                    JSONObject r = new JSONObject();
+                    r.put("id", eid);
+                    r.put("type", flag);
+                    r.put("count", count);
+                    if (isSelf) r.put("self", true);
+                    out.put(r);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
     }
 
     static void registerVideo(String md5, Result res) {
@@ -506,6 +763,11 @@ final class QqParser {
                     String[] info = new String[]{puin, puid, pnick, premark};
                     if (!puid.isEmpty()) profilesByUid.put(puid, info);
                     if (!puin.isEmpty()) profilesByUin.put(puin, info);
+                    String disp = !premark.trim().isEmpty() ? premark.trim() : pnick.trim();
+                    if (!disp.isEmpty()) {
+                        if (!puid.isEmpty()) res.nameByUid.put(puid, disp);
+                        if (!puin.isEmpty()) res.nameByUin.put(puin, disp);
+                    }
                     if (uin.equals(puin) && !pnick.isEmpty()) profile.put("nickname", pnick);
                 }
                 cp.close();
@@ -551,8 +813,15 @@ final class QqParser {
                 String muin = cm.getString(2) == null ? "" : cm.getString(2);
                 JSONObject mem = new JSONObject();
                 mem.put("uin", muin); mem.put("uid", muid);
-                mem.put("name", cm.getString(3) == null ? "" : cm.getString(3));
-                mem.put("card", cm.getString(4) == null ? "" : cm.getString(4));
+                String mname = cm.getString(3) == null ? "" : cm.getString(3);
+                String mcard = cm.getString(4) == null ? "" : cm.getString(4);
+                mem.put("name", mname);
+                mem.put("card", mcard);
+                String mdisp = !mcard.trim().isEmpty() ? mcard.trim() : mname.trim();
+                if (!mdisp.isEmpty()) {
+                    if (!muid.isEmpty()) res.nameByUid.put(muid, mdisp);
+                    if (!muin.isEmpty()) res.nameByUin.put(muin, mdisp);
+                }
                 boolean admin = false;
                 try { admin = cm.getInt(5) == 1; } catch (Exception ignored) {}
                 String role = (muid.equals(owners.get(gid))) ? "owner" : admin ? "admin" : "member";
@@ -563,7 +832,8 @@ final class QqParser {
             cm.close();
 
             // messages
-            Cursor q = nt.rawQuery("select \"40001\",\"40003\",\"40011\",\"40012\",\"40013\",\"40020\",\"40021\",\"40030\",\"40033\",\"40050\",\"40090\",\"40093\",\"40800\",\"40900\",\"40850\" from group_msg_table order by \"40050\",\"40003\",\"40001\"", null);
+            boolean has40062 = hasColumn(nt, "group_msg_table", "40062");
+            Cursor q = nt.rawQuery("select \"40001\",\"40003\",\"40011\",\"40012\",\"40013\",\"40020\",\"40021\",\"40030\",\"40033\",\"40050\",\"40090\",\"40093\",\"40800\",\"40900\",\"40850\"" + (has40062 ? ",\"40062\"" : "") + " from group_msg_table order by \"40050\",\"40003\",\"40001\"", null);
             while (q.moveToNext()) {
                 String gid = q.isNull(6) ? "" : q.getString(6);
                 if (gid.isEmpty() && !q.isNull(7)) gid = q.getString(7);
@@ -592,6 +862,10 @@ final class QqParser {
                 String type = segs.length() == 0 ? "empty" : segs.length() == 1 ? segs.getJSONObject(0).optString("k", "unknown") : "mixed";
                 msg.put("type", type);
                 if (!q.isNull(14) && q.getLong(14) != 0) msg.put("replySeq", q.getLong(14));
+                if (has40062 && !q.isNull(15)) {
+                    JSONArray rx = parseReactions40062(q.getBlob(15));
+                    if (rx.length() > 0) msg.put("reactions", rx);
+                }
                 g.getJSONArray("messages").put(msg);
             }
             q.close();
@@ -846,15 +1120,24 @@ final class QqParser {
         for (int i = 0; i < segs.length(); i++) {
             JSONObject s = segs.getJSONObject(i);
             String k = s.optString("k");
-            if ("image".equals(k)) {
-                String md5 = s.optString("md5"); String name = s.optString("name", "");
-                String ext = suffix(name); if (ext.isEmpty()) ext = "jpg";
-                File f = new File(mediaDir, md5 + "." + ext);
-                if (f.exists() && f.length() > 0) {
-                    s.put("status", "ok"); s.put("file", "media/" + f.getName());
-                    if (qualityMap.containsKey(md5)) {
-                        String qv = qualityMap.get(md5);
-                        if (qv != null && !qv.isEmpty() && !"exists".equals(qv)) s.put("quality", qv);
+            if ("image".equals(k) || "sticker".equals(k)) {
+                String md5 = s.optString("md5", "");
+                if (!md5.isEmpty()) {
+                    String name = s.optString("name", "");
+                    String ext = suffix(name);
+                    if (ext.isEmpty()) ext = s.optString("ext", "");
+                    if (ext.isEmpty()) ext = "jpg";
+                    File f = new File(mediaDir, md5 + "." + ext);
+                    if (!f.exists()) {
+                        File alt = SyncEngine.findMediaFile(mediaDir, md5);
+                        if (alt != null && alt.isFile() && alt.length() > 0) f = alt;
+                    }
+                    if (f.exists() && f.length() > 0) {
+                        s.put("status", "ok"); s.put("file", "media/" + f.getName());
+                        if (qualityMap.containsKey(md5)) {
+                            String qv = qualityMap.get(md5);
+                            if (qv != null && !qv.isEmpty() && !"exists".equals(qv)) s.put("quality", qv);
+                        }
                     }
                 }
             } else if ("video".equals(k)) {

@@ -3,23 +3,42 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Back layered archive card (Material You tonal depth) -->
+    <!-- Outer organic-geometric Material You amber gem encasing the message -->
     <path
-        android:fillColor="#7CACF8"
-        android:pathData="M36,28h36a10,10 0 0,1 10,10v28a10,10 0 0,1 -10,10h-36a10,10 0 0,1 -10,-10v-28a10,10 0 0,1 10,-10z" />
-    <!-- Primary chat-vault rounded bubble inside 66dp safe zone -->
+        android:fillColor="#D97706"
+        android:pathData="M54,23 C71,23 84,33 84,52 C84,72 72,85 54,85 C36,85 24,72 24,52 C24,33 37,23 54,23 Z" />
+    <!-- Inner glowing translucent honey-amber core -->
     <path
-        android:fillColor="#0B57D0"
-        android:pathData="M32,34h40a10,10 0 0,1 10,10v22a10,10 0 0,1 -10,10h-22l-11,8.5a2.2,2.2 0 0,1 -3.5,-1.8v-6.7h-3.5a10,10 0 0,1 -10,-10v-22a10,10 0 0,1 10,-10z" />
-    <!-- Inner archive tray / chat lines (clean Material geometric bars) -->
+        android:fillColor="#F59E0B"
+        android:pathData="M54,27.5 C68.5,27.5 79.5,36 79.5,52 C79.5,68.5 69,79.5 54,79.5 C39,79.5 28.5,68.5 28.5,52 C28.5,36 39.5,27.5 54,27.5 Z" />
+    <!-- Translucent amber top-left light refraction sheen -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M38,47.5h28a2.5,2.5 0 0,1 0,5h-28a2.5,2.5 0 0,1 0,-5z" />
+        android:fillColor="#FCD34D"
+        android:fillAlpha="0.55"
+        android:pathData="M52,30 C41,30 33,36 31.5,46 C36,41 44,37 54,36.5 C61,36.2 66,37.5 70,39.5 C66,33 59.5,30 52,30 Z" />
+    <!-- Subtle warm highlight bubble inside amber -->
     <path
-        android:fillColor="#D3E3FD"
-        android:pathData="M38,57.5h18a2.5,2.5 0 0,1 0,5h-18a2.5,2.5 0 0,1 0,-5z" />
-    <!-- Small vault lock-dot accent -->
+        android:fillColor="#FEF3C7"
+        android:fillAlpha="0.72"
+        android:pathData="M37,37.5a2.6,2.6 0 1,0 0,5.2a2.6,2.6 0 1,0 0,-5.2z" />
+    <!-- Encased chat message bubble suspended in the heart of the amber -->
     <path
-        android:fillColor="#A8C7FA"
-        android:pathData="M63.5,57.5a2.5,2.5 0 1,0 0,5a2.5,2.5 0 1,0 0,-5z" />
+        android:fillColor="#FFFDF7"
+        android:pathData="M41,41h26a7,7 0 0,1 7,7v12a7,7 0 0,1 -7,7h-14.5l-7.2,5.6a1.5,1.5 0 0,1 -2.4,-1.2v-4.4h-1.9a7,7 0 0,1 -7,-7v-12a7,7 0 0,1 7,-7z" />
+    <!-- Crisp message lines inside the preserved bubble -->
+    <path
+        android:fillColor="#D97706"
+        android:pathData="M43,50.2h21a2.1,2.1 0 0,1 0,4.2h-21a2.1,2.1 0 0,1 0,-4.2z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M43,57.4h13.5a2.1,2.1 0 0,1 0,4.2h-13.5a2.1,2.1 0 0,1 0,-4.2z" />
+    <!-- Small golden fossil-dot accent inside bubble -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M62,57.4a2.1,2.1 0 1,0 0,4.2a2.1,2.1 0 1,0 0,-4.2z" />
+    <!-- Subtle bottom-right amber rim glint -->
+    <path
+        android:fillColor="#FEF3C7"
+        android:fillAlpha="0.4"
+        android:pathData="M71.5,69.5a2,2 0 1,0 0,4a2,2 0 1,0 0,-4z" />
 </vector>

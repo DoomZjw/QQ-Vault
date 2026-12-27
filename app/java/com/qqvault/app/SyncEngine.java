@@ -872,6 +872,10 @@ final class SyncEngine {
                         collectByMd5(oseg, byMd5);
                         fillFromOther(cseg, byMd5);
                     }
+                    if (!cur.has("reactions") && m.has("reactions")) {
+                        JSONArray rx = m.optJSONArray("reactions");
+                        if (rx != null && rx.length() > 0) cur.put("reactions", new JSONArray(rx.toString()));
+                    }
                 }
             }
         }

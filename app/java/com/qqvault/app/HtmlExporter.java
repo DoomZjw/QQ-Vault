@@ -230,9 +230,21 @@ final class HtmlExporter {
                 w.write("]</div>");
             } else if ("reply".equals(k)) {
                 w.write("<div class=\"reply\">");
+                String sn = s.optString("senderName", "");
+                if (!sn.isEmpty()) { w.write("<b>"); w.write(esc(sn)); w.write("</b>: "); }
                 String sum = s.optString("summary", "");
                 w.write(esc(sum.isEmpty() ? ("回复 #" + s.optLong("seq", 0)) : sum));
                 w.write("</div>");
+            } else if ("sticker".equals(k)) {
+                String f = s.optString("file", "");
+                if ("ok".equals(s.optString("status")) && !f.isEmpty()) {
+                    w.write("<img class=\"pic\" loading=\"lazy\" data-src=\""); w.write(esc(f)); w.write("\" alt=\"表情包\">");
+                } else {
+                    String tx = s.optString("text", "");
+                    w.write("<div class=\"miss\">[表情包");
+                    if (!tx.isEmpty()) { w.write(" · "); w.write(esc(tx)); }
+                    w.write("]</div>");
+                }
             } else if ("forward".equals(k)) {
                 w.write("<details class=\"fwd\"><summary>");
                 w.write(esc(s.optString("title", "[聊天记录]")));

@@ -31,7 +31,7 @@ const THEME_META = {
 
 const state = {
   profiles: [], active: null, profile: null, index: null, group: null, gid: null,
-  settings: {}, groups: {}, members: {}, membersByUid: {}, membersByName: {}, themes: [],
+  settings: {}, groups: {}, members: {}, membersByUid: {}, membersByName: {}, msgById: {}, msgBySeq: {}, themes: [],
   view: 'chat', darkMode: false,
   images: [], videos: [], mediaItems: [],
   lbList: [], lbIdx: 0,
@@ -902,10 +902,15 @@ async function loadGroup(gid) {
   state.gid = String(gid);
   state.group = await apiGet(`/vault/profiles/${encodeURIComponent(state.active)}/groups/${encodeURIComponent(gid)}.json`);
   state.members = {}; state.membersByUid = {}; state.membersByName = {};
+  state.msgById = {}; state.msgBySeq = {};
   for (const m of state.group.members || []) {
     state.members[String(m.uin)] = m;
     if (m.uid) state.membersByUid[m.uid] = m;
     if (m.name) state.membersByName[m.name] = m;
+  }
+  for (const m of state.group.messages || []) {
+    if (m.id != null) state.msgById[String(m.id)] = m;
+    if (m.seq && Number(m.seq) > 0) state.msgBySeq[String(m.seq)] = m;
   }
   collectMedia();
   const g = state.groups[state.gid] || state.group;
@@ -992,6 +997,91 @@ function collectMedia() {
   state.mediaItems = all;
 }
 
+/* ---------------- QQ classic faces & reactions ---------------- */
+const QQ_FACES = {
+  0:['😮','惊讶'],1:['😒','撇嘴'],2:['😍','色'],3:['😳','发呆'],4:['😎','得意'],5:['😢','流泪'],6:['😊','害羞'],7:['🤐','闭嘴'],
+  8:['😴','睡'],9:['😭','大哭'],10:['😅','尴尬'],11:['😡','发怒'],12:['😜','调皮'],13:['😁','呲牙'],14:['🙂','微笑'],15:['😞','难过'],
+  16:['😎','酷'],18:['😫','抓狂'],19:['🤮','吐'],20:['🤭','偷笑'],21:['🥰','可爱'],22:['🙄','白眼'],23:['😤','傲慢'],24:['😋','饥饿'],
+  25:['😪','困'],26:['😱','惊恐'],27:['😓','流汗'],28:['😄','憨笑'],29:['😌','悠闲'],30:['💪','奋斗'],31:['🤬','咒骂'],32:['❓','疑问'],
+  33:['🤫','嘘'],34:['😵','晕'],35:['😣','折磨'],36:['😔','衰'],37:['💀','骷髅'],38:['🔨','敲打'],39:['👋','再见'],41:['🫨','发抖'],
+  42:['❤️','爱情'],43:['🤸','跳跳'],46:['🐷','猪头'],49:['🤗','拥抱'],53:['🎂','蛋糕'],54:['⚡','闪电'],55:['💣','炸弹'],56:['🗡️','刀'],
+  59:['💩','便便'],60:['☕','咖啡'],61:['🍚','饭'],63:['🌹','玫瑰'],64:['🥀','凋谢'],66:['❤️','爱心'],67:['💔','心碎'],69:['🎁','礼物'],
+  74:['☀️','太阳'],75:['🌙','月亮'],76:['👍','赞'],77:['👎','踩'],78:['🤝','握手'],79:['✌️','胜利'],85:['💋','飞吻'],89:['🍉','西瓜'],
+  96:['😰','冷汗'],97:['😅','擦汗'],98:['🤨','抠鼻'],99:['👏','鼓掌'],100:['😳','糗大了'],101:['😏','坏笑'],102:['😤','左哼哼'],103:['😤','右哼哼'],
+  104:['🥱','哈欠'],105:['😒','鄙视'],106:['🥺','委屈'],107:['😢','快哭了'],108:['😈','阴险'],109:['😘','亲亲'],110:['😨','吓'],111:['🥺','可怜'],
+  112:['🔪','菜刀'],113:['🍺','啤酒'],114:['🏀','篮球'],116:['💋','示爱'],118:['🙏','抱拳'],119:['🤙','勾引'],120:['✊','拳头'],121:['👎','差劲'],
+  122:['🤟','爱你'],123:['🙅','NO'],124:['👌','OK'],125:['💃','转圈'],129:['👋','挥手'],144:['🎉','喝彩'],146:['🤬','爆筋'],147:['🍭','棒棒糖'],
+  171:['🍵','茶'],172:['👁️','眨眼睛'],173:['😭','泪奔'],174:['🤷','无奈'],175:['😍','卖萌'],176:['🤓','小纠结'],177:['🤯','喷血'],178:['😏','斜眼笑'],
+  179:['🐶','doge'],180:['🤩','惊喜'],181:['😠','骚扰'],182:['😂','笑哭'],183:['😝','我最美'],185:['🐕','羊驼'],187:['👻','幽灵'],190:['🌼','菊花'],
+  212:['🤔','托腮'],262:['🤕','脑阔疼'],263:['😮‍💨','沧桑'],264:['🤦','捂脸'],265:['👀','辣眼睛'],266:['😮','哦哟'],267:['🙂','头秃'],268:['❓','问号脸'],
+  269:['😏','暗中观察'],270:['🤔','emm'],271:['🍉','吃瓜'],272:['😁','呵呵哒'],273:['🍋','我酸了'],274:['👀','太南了'],276:['😈','辣椒酱'],277:['🐶','汪汪'],
+  278:['😅','汗'],279:['🤯','打脸'],280:['👏','击掌'],281:['😆','无眼笑'],282:['🫡','敬礼'],283:['🤣','狂笑'],284:['😐','面无表情'],285:['🐟','摸鱼'],
+  286:['😈','魔鬼笑'],287:['🥹','哦'],289:['👀','睁眼'],293:['🐟','摸鱼'],294:['🤩','期待'],295:['🎉','拿到红包'],297:['🙏','拜谢'],298:['🧧','元宝'],
+  299:['🐮','牛啊'],300:['胖','胖三斤'],305:['😘','右亲亲'],306:['💪','牛气冲天'],307:['🐱','喵喵'],311:['📞','打call'],312:['🎉','变形'],314:['🧐','仔细分析'],
+  315:['💪','加油'],316:['🙂','我没事'],317:['🐶','菜汪'],318:['🙏','崇拜'],319:['🫶','比心'],320:['🎉','庆祝'],323:['😒','嫌弃'],324:['🍬','吃糖'],
+  325:['😱','惊吓'],326:['😠','生气'],332:['🪧','举牌'],333:['🎆','烟花'],334:['🐯','虎虎生威'],336:['⚡','豹富'],337:['🌺','花朵脸'],338:['😌','我想开了'],
+  339:['😋','舔屏'],341:['👋','打招呼'],342:['🥲','酸Q'],343:['🙂','我方了'],344:['🤡','大怨种'],345:['🧧','红包多多'],346:['👍','你真棒棒'],347:['🐰','大展宏兔'],
+  350:['🥰','贴贴'],351:['🔨','敲敲'],352:['🤝','一起加油'],353:['🙏','祈祷'],354:['😳','尊嘟假嘟'],355:['✌️','耶'],356:['🔥','666'],424:['🔥','续火'],
+};
+
+function faceInfo(id, rawText) {
+  const rec = QQ_FACES[Number(id)];
+  const cleanText = String(rawText || '').replace(/^\/+/, '').replace(/^\[|\]$/g, '').trim();
+  if (rec) return { emoji: rec[0], label: cleanText || rec[1] };
+  return { emoji: '🙂', label: cleanText || (id ? `#${id}` : '表情') };
+}
+
+function reactionInfo(r) {
+  const idStr = String((r && r.id) || '').trim();
+  const num = parseInt(idStr, 10);
+  // Unicode code point (e.g. 128077 -> 👍, 10084 -> ❤️) when type == 2 or num > 1000
+  if (!isNaN(num) && (Number(r.type) === 2 || num > 1000)) {
+    try { return { emoji: String.fromCodePoint(num), title: 'Emoji ' + idStr }; } catch (e) {}
+  }
+  if (!isNaN(num) && QQ_FACES[num]) {
+    return { emoji: QQ_FACES[num][0], title: QQ_FACES[num][1] };
+  }
+  return { emoji: idStr.length <= 4 ? idStr : '✨', title: '表情 #' + idStr };
+}
+
+function resolveReplyTarget(s, msg) {
+  const candidates = [
+    s && s.replyMsgId,
+    s && s.targetId,
+  ].filter((x) => x && String(x) !== '0');
+  for (const id of candidates) {
+    if (state.msgById[String(id)]) return state.msgById[String(id)];
+  }
+  const seq = (s && s.seq) || (msg && msg.replySeq) || 0;
+  if (seq && state.msgBySeq[String(seq)]) return state.msgBySeq[String(seq)];
+  return null;
+}
+
+function replyBoxHtml(s, msg) {
+  const orig = resolveReplyTarget(s, msg);
+  const seq = (s && s.seq) || (msg && msg.replySeq) || 0;
+  const targetId = (orig && orig.id) || (s && (s.replyMsgId || s.targetId)) || '';
+  const senderName = (s && s.senderName) || (orig ? senderInfo(orig).name : '') || '';
+  let preview = (s && s.summary) || '';
+  let thumb = '';
+  if (orig) {
+    if (!preview) preview = msgPlainText(orig) || '空白消息';
+    for (const os of orig.segments || []) {
+      if (os.k === 'image' && os.status === 'ok' && os.file) { thumb = os.file; break; }
+      if (os.k === 'video' && os.thumb) { thumb = os.thumb; break; }
+    }
+  }
+  if (!preview) preview = seq ? `原消息 #${seq}` : '引用消息';
+  const ts = (s && s.ts) || (orig && orig.ts) || 0;
+  return `<button class="reply-quote reply-box" data-reply-seq="${escAttr(seq)}" data-reply-target="${escAttr(targetId)}">
+    <span class="rq-body">
+      <span class="rq-head">${esc(senderName || '回复消息')}${ts ? `<span class="rq-ts">${esc(fmtShortDate(ts))}</span>` : ''}</span>
+      <span class="rq-text">${esc(preview)}</span>
+    </span>
+    ${thumb ? `<img class="rq-thumb" loading="lazy" src="${escAttr(mediaUrl(thumb))}" alt="">` : ''}
+  </button>`;
+}
+
 /* ---------------- chat render ---------------- */
 function highlightEsc(text) {
   const escaped = esc(text);
@@ -1004,17 +1094,30 @@ function linkify(text) {
   return highlightEsc(text).replace(/(https?:\/\/[^\s<]+)/g, (u) => `<a class="ext-link" href="${u}">${u}</a>`).replace(/\n/g, '<br>');
 }
 
+function faceInlineHtml(s, solo) {
+  const f = faceInfo(s.id, s.text);
+  return `<span class="qq-face ${solo ? 'solo' : ''}" title="${escAttr('[' + f.label + ']')}">${f.emoji}<span class="qq-face-name">${esc(f.label)}</span></span>`;
+}
+
 function segHtml(s, msg) {
   switch (s.k) {
     case 'text': return `<div class="seg text">${linkify(s.text || '')}</div>`;
     case 'image': {
       if (s.status === 'deleted') return `<div class="img-missing">${s.permanent ? '已永久删除（不再同步）' : '已删除（下次同步可能恢复）'}</div>`;
       if (s.status === 'ok' && s.file) {
-        return `<span class="seg-img-wrap" data-img="${escAttr(s.md5 || '')}" data-file="${escAttr(s.file)}" data-q="${escAttr(s.quality || '')}" data-ts="${msg && msg.ts || 0}">
-          <img class="seg-img" loading="lazy" src="${escAttr(mediaUrl(s.file))}" alt="图片" onerror="this.parentElement.classList.add('broken');this.remove()">
-          ${['raw', 'img', 'thumb'].includes(s.quality) ? `<span class="q">${esc(s.quality)}</span>` : ''}</span>`;
+        const cls = s.isEmoji ? 'seg-img emoji-img' : 'seg-img';
+        return `<span class="seg-img-wrap ${s.isEmoji ? 'emoji-wrap' : ''}" data-img="${escAttr(s.md5 || '')}" data-file="${escAttr(s.file)}" data-q="${escAttr(s.quality || '')}" data-ts="${msg && msg.ts || 0}">
+          <img class="${cls}" loading="lazy" src="${escAttr(mediaUrl(s.file))}" alt="${s.isEmoji ? '表情' : '图片'}" onerror="this.parentElement.classList.add('broken');this.remove()">
+          ${!s.isEmoji && ['raw', 'img', 'thumb'].includes(s.quality) ? `<span class="q">${esc(s.quality)}</span>` : ''}</span>`;
       }
-      return `<div class="img-missing">图片未缓存<small>先在 QQ 里点开加载一次再同步；也可能已过期</small></div>`;
+      return `<div class="img-missing">${s.isEmoji ? '收藏表情未缓存' : '图片未缓存'}<small>先在 QQ 里点开加载一次再同步；也可能已过期</small></div>`;
+    }
+    case 'sticker': {
+      if (s.status === 'ok' && s.file) {
+        return `<span class="seg-img-wrap emoji-wrap" data-img="${escAttr(s.md5 || '')}" data-file="${escAttr(s.file)}" data-q="img" data-ts="${msg && msg.ts || 0}">
+          <img class="seg-img emoji-img" loading="lazy" src="${escAttr(mediaUrl(s.file))}" alt="${escAttr(s.text || '表情包')}" onerror="this.parentElement.classList.add('broken');this.remove()"></span>`;
+      }
+      return `<div class="placeholder-card">表情包${s.text ? ' · ' + esc(s.text) : ''}</div>`;
     }
     case 'forward': {
       const preview = (s.preview || []).slice(0, 4).map((t) => `<div>${highlightEsc(t)}</div>`).join('') || `<div>${esc(s.summary || '查看聊天记录')}</div>`;
@@ -1024,23 +1127,46 @@ function segHtml(s, msg) {
         <div class="fwd-summary"><span>${esc(s.summary || (s.items && s.items.length ? `查看 ${s.items.length} 条转发消息` : '聊天记录'))}${s.inferred && s.inferred.length ? `<span class="inferred-tag">推断${s.inferred.length}张</span>` : ''}</span><span>›</span></div></button>`;
     }
     case 'reply':
-      return `<button class="reply-quote" data-reply-seq="${escAttr(s.seq || 0)}" data-reply-target="${escAttr(s.targetId || 0)}">${esc(s.summary || (s.seq ? `回复 #${s.seq}` : '回复消息'))}</button>`;
+      return replyBoxHtml(s, msg);
     case 'video': {
       if (s.file && s.status === 'ok') return `<div class="seg"><video class="seg-img" controls preload="metadata" poster="${s.thumb ? escAttr(mediaUrl(s.thumb)) : ''}" src="${escAttr(mediaUrl(s.file))}"></video></div>`;
       if (s.thumb && s.status === 'thumb') return `<div class="seg"><div class="video-ph"><img src="${escAttr(mediaUrl(s.thumb))}" alt="视频封面" loading="lazy"><span class="play-badge">▶</span><span class="vnote">视频未缓存${s.duration ? ' · ' + fmtDuration(s.duration) : ''} · 在 QQ 里播放后再同步</span></div></div>`;
       return `<div class="placeholder-card">视频${s.duration ? ` · ${fmtDuration(s.duration)}` : ''}${s.name ? ` · ${esc(s.name)}` : ''}（QQ 本地未缓存）</div>`;
     }
     case 'file': return `<div class="placeholder-card">文件 · ${esc(s.name || '未命名')}${s.size ? ` · ${fmtBytes(s.size)}` : ''}（已预留）</div>`;
-    case 'face': return `<div class="seg">[表情${s.text ? ' ' + esc(s.text) : ''}${s.id ? ' #' + esc(s.id) : ''}]</div>`;
+    case 'face': return `<div class="seg text">${faceInlineHtml(s, true)}</div>`;
     case 'system': return `<div class="placeholder-card">${highlightEsc(s.text || '系统消息')}</div>`;
     case 'voice': return `<div class="placeholder-card">语音消息（已预留）</div>`;
-    case 'sticker': return `<div class="placeholder-card">表情包（已预留）</div>`;
     case 'redpacket': return `<div class="placeholder-card">红包/钱包消息（已预留）</div>`;
     default: return `<div class="placeholder-card">其他消息类型${s.rawType != null ? ' #' + esc(s.rawType) : ''}（已预留）</div>`;
   }
 }
 
-function segsHtml(segs, msg) { return (segs || []).map((s) => segHtml(s, msg)).join(''); }
+function segsHtml(segs, msg) {
+  const arr = segs || [];
+  let out = '';
+  let i = 0;
+  // If msg has replySeq but no explicit reply segment, prepend a resolved reply quote box
+  if (msg && msg.replySeq && !arr.some((x) => x.k === 'reply')) {
+    out += replyBoxHtml({ seq: msg.replySeq }, msg);
+  }
+  while (i < arr.length) {
+    if (arr[i].k === 'text' || arr[i].k === 'face') {
+      let run = '';
+      const start = i;
+      while (i < arr.length && (arr[i].k === 'text' || arr[i].k === 'face')) {
+        if (arr[i].k === 'text') run += linkify(arr[i].text || '');
+        else run += faceInlineHtml(arr[i], arr.length === 1);
+        i++;
+      }
+      out += `<div class="seg text">${run}</div>`;
+      continue;
+    }
+    out += segHtml(arr[i], msg);
+    i++;
+  }
+  return out;
+}
 function roleTag(role) {
   return role === 'owner' ? '<span class="role-tag owner">群主</span>' : role === 'admin' ? '<span class="role-tag admin">管理员</span>' : '';
 }
@@ -1051,27 +1177,49 @@ function isMediaOnlySegs(segs) {
   return (s.k === 'image' && s.status === 'ok' && !!s.file) || (s.k === 'video' && (s.status === 'ok' || s.status === 'thumb'));
 }
 
+function reactionsHtml(reactions) {
+  if (!Array.isArray(reactions) || !reactions.length) return '';
+  return `<div class="reaction-bar">${reactions.map((r) => {
+    const info = reactionInfo(r);
+    return `<span class="rx-pill ${r.self ? 'me' : ''}" title="${escAttr(info.title)}"><span class="rx-ico">${info.emoji}</span><span class="rx-cnt">${esc(r.count || 1)}</span></span>`;
+  }).join('')}</div>`;
+}
+
 function messageHtml(msg, grpCls) {
+  const segs = msg.segments || [];
+  // Pure system / poke / gray-tip notice: render centered gray pill (no bubble/avatar)
+  if (segs.length === 1 && segs[0].k === 'system' && !(msg.reactions && msg.reactions.length)) {
+    const sub = segs[0].subtype || '';
+    const ico = sub === 'poke' ? '👉 ' : sub === 'reaction' ? '✨ ' : sub === 'call' ? '📞 ' : '';
+    return `<div class="msg-sys" data-mid="${escAttr(msg.id)}"><span class="sys-pill">${ico}${highlightEsc(segs[0].text || '系统消息')}</span></div>`;
+  }
   const si = senderInfo(msg);
   const isMe = !!msg.self;
-  const segs = msg.segments || [];
   const body = segs.length ? segsHtml(segs, msg) : `<div class="placeholder-card">${msg.recalled ? '消息已撤回/已删除' : '空白消息'}</div>`;
   const mediaOnly = isMediaOnlySegs(segs);
   const colorIdx = hashColorIdx(si.uin || si.name);
-  const replyMeta = msg.replySeq ? `<button class="msg-reply-link" data-reply-seq="${escAttr(msg.replySeq)}">回复 #${esc(msg.replySeq)}</button>` : '';
+  const hasReplyBox = segs.some((s) => s.k === 'reply') || !!msg.replySeq;
+  const replyMeta = (msg.replySeq && !hasReplyBox) ? `<button class="msg-reply-link" data-reply-seq="${escAttr(msg.replySeq)}">回复 #${esc(msg.replySeq)}</button>` : '';
   const recalledMeta = msg.recalled ? '<span class="msg-recalled">已撤回</span>' : '';
   const inlineMeta = `<span class="msg-inline-meta"><span class="msg-time">${esc(fmtTime(msg.ts))}</span>${isMe ? '<span class="msg-status">✓✓</span>' : ''}</span>`;
+  const rxHtml = reactionsHtml(msg.reactions);
   return `<div class="msg ${isMe ? 'me' : ''} ${grpCls}" data-mid="${escAttr(msg.id)}" data-color="${colorIdx}">
     <div class="msg-avatar-wrap">${avatarHtml(si.avatar, si.name, 'md', '', frameSrc(si))}</div>
     <div class="msg-main">
       ${isMe ? '' : `<div class="msg-name"><span class="sender-label">${esc(si.name)}</span>${roleTag(si.role)}</div>`}
       <div class="bubble ${mediaOnly ? 'media-only' : ''}">${body}${inlineMeta}</div>
+      ${rxHtml}
       <div class="msg-tag"><span class="msg-out-time">${esc(fmtTime(msg.ts))}</span>${recalledMeta}${replyMeta}</div>
     </div></div>`;
 }
 
+function isSystemMsg(m) {
+  const segs = (m && m.segments) || [];
+  return segs.length === 1 && segs[0].k === 'system' && !(m.reactions && m.reactions.length);
+}
 function sameSender(a, b) {
   if (!a || !b) return false;
+  if (isSystemMsg(a) || isSystemMsg(b)) return false;
   if (!!a.self !== !!b.self) return false;
   const sa = a.sender || {}, sb = b.sender || {};
   if (sa.uin && sb.uin) return String(sa.uin) === String(sb.uin);
