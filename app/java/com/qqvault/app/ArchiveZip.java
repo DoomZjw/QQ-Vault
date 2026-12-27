@@ -340,20 +340,21 @@ final class ArchiveZip {
             }
         }
         deleteTree(tmpDir);
-        // merge group
+        // merge group (deduplicate by server seq for groups so cross-device imports never duplicate messages)
         if (old != null) {
-            Map<String, JSONObject> byId = new HashMap<>();
+            boolean isC2c = "c2c".equals(group.optString("chatType", old.optString("chatType", "group")));
+            Map<String, JSONObject> byKey = new HashMap<>();
             JSONArray merged = new JSONArray();
             JSONArray om = old.optJSONArray("messages");
             Set<String> added = new HashSet<>();
             JSONArray nm = group.optJSONArray("messages");
-            if (nm != null) for (int i = 0; i < nm.length(); i++) { JSONObject m = nm.getJSONObject(i); byId.put(m.getString("id"), m); }
+            if (nm != null) for (int i = 0; i < nm.length(); i++) { JSONObject m = nm.getJSONObject(i); byKey.put(SyncEngine.msgMergeKey(m, isC2c), m); }
             if (om != null) for (int i = 0; i < om.length(); i++) {
-                JSONObject m = om.getJSONObject(i); String id = m.getString("id");
-                JSONObject src = byId.containsKey(id) ? byId.get(id) : m;
-                merged.put(src); added.add(id);
+                JSONObject m = om.getJSONObject(i); String key = SyncEngine.msgMergeKey(m, isC2c);
+                JSONObject src = byKey.containsKey(key) ? byKey.get(key) : m;
+                merged.put(src); added.add(key);
             }
-            if (nm != null) for (int i = 0; i < nm.length(); i++) { JSONObject m = nm.getJSONObject(i); if (!added.contains(m.getString("id"))) merged.put(m); }
+            if (nm != null) for (int i = 0; i < nm.length(); i++) { JSONObject m = nm.getJSONObject(i); String key = SyncEngine.msgMergeKey(m, isC2c); if (!added.contains(key)) merged.put(m); }
             group.put("messages", SyncEngine.sortMessages(merged));
             if (group.optString("name", "").isEmpty()) group.put("name", old.optString("name", gid));
             if (group.optJSONArray("members") == null || group.optJSONArray("members").length() == 0) group.put("members", old.optJSONArray("members"));

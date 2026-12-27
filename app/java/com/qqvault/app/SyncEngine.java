@@ -137,7 +137,7 @@ final class SyncEngine {
 
     static final class Identity { String uin, uid, ntDirName, ntDirPath; }
 
-    static Identity findIdentity(File syncDir) throws Exception {
+    static List<Identity> findAllIdentities(File syncDir) throws Exception {
         File uidDir = new File(syncDir, "uid");
         File dbDir = new File(syncDir, "db");
         List<String[]> cands = new ArrayList<>();
@@ -151,17 +151,37 @@ final class SyncEngine {
         List<String> dirNames = new ArrayList<>();
         File[] dirs = dbDir.listFiles();
         if (dirs != null) for (File d : dirs) if (d.isDirectory() && d.getName().startsWith("nt_qq_")) dirNames.add(d.getName());
+        List<Identity> found = new ArrayList<>();
+        Set<String> seenUin = new HashSet<>();
         for (String[] c : cands) {
+            if (!seenUin.add(c[0])) continue;
             String pathHash = md5hex(md5hex(c[1]) + "nt_kernel");
             String want = "nt_qq_" + pathHash;
             for (String dn : dirNames) if (dn.equals(want)) {
-                Identity id = new Identity(); id.uin = c[0]; id.uid = c[1]; id.ntDirName = dn; id.ntDirPath = new File(dbDir, dn).getAbsolutePath(); return id;
+                Identity id = new Identity(); id.uin = c[0]; id.uid = c[1]; id.ntDirName = dn; id.ntDirPath = new File(dbDir, dn).getAbsolutePath();
+                found.add(id);
+                break;
             }
         }
-        if (cands.size() == 1 && dirNames.size() == 1) {
-            Identity id = new Identity(); id.uin = cands.get(0)[0]; id.uid = cands.get(0)[1]; id.ntDirName = dirNames.get(0); id.ntDirPath = new File(dbDir, dirNames.get(0)).getAbsolutePath(); return id;
+        if (found.isEmpty() && cands.size() == 1 && dirNames.size() == 1) {
+            Identity id = new Identity(); id.uin = cands.get(0)[0]; id.uid = cands.get(0)[1]; id.ntDirName = dirNames.get(0); id.ntDirPath = new File(dbDir, dirNames.get(0)).getAbsolutePath();
+            found.add(id);
         }
-        throw new RuntimeException("找不到与当前 QQ 账号匹配的 nt_msg.db 目录");
+        if (found.isEmpty()) throw new RuntimeException("找不到与当前 QQ 账号匹配的 nt_msg.db 目录");
+        // Sort by most recently active nt_msg.db / wal mtime descending so active account on multi-account phones is always first.
+        Collections.sort(found, (a, b) -> Long.compare(identityLastMod(b), identityLastMod(a)));
+        return found;
+    }
+
+    private static long identityLastMod(Identity id) {
+        File dir = new File(id.ntDirPath);
+        long t1 = new File(dir, "nt_msg.db").lastModified();
+        long t2 = new File(dir, "nt_msg.db-wal").lastModified();
+        return Math.max(t1, t2);
+    }
+
+    static Identity findIdentity(File syncDir) throws Exception {
+        return findAllIdentities(syncDir).get(0);
     }
 
     static void run(Context ctx) { run(ctx, false); }
@@ -713,15 +733,20 @@ final class SyncEngine {
                 if ("deleted".equals(s.optString("status"))) continue;
                 File cur = own.get(md5);
                 if (cur == null) {
+                    // Pick the highest-quality copy across all other accounts in one shot
+                    File bestOf = null; String bestQ = null; int bestRank = -1;
                     for (Map<String, File> om : others) {
                         File of = om.get(md5);
-                        if (of != null) {
-                            File dst = new File(mediaDir, of.getName());
-                            ArchiveZip.copyInto(of, dst);
-                            String oq = ArchiveZip.sidecarValue(of);
-                            if (oq != null) ArchiveZip.writeSidecar(dst, oq);
-                            own.put(md5, dst); cur = dst; break;
-                        }
+                        if (of == null) continue;
+                        String oq = ArchiveZip.sidecarValue(of);
+                        int r = ArchiveZip.qualityRank(oq);
+                        if (bestOf == null || r > bestRank) { bestOf = of; bestQ = oq; bestRank = r; }
+                    }
+                    if (bestOf != null) {
+                        File dst = new File(mediaDir, bestOf.getName());
+                        ArchiveZip.copyInto(bestOf, dst);
+                        if (bestQ != null) ArchiveZip.writeSidecar(dst, bestQ);
+                        own.put(md5, dst); cur = dst;
                     }
                 }
                 if (cur == null) {
@@ -741,8 +766,10 @@ final class SyncEngine {
                         if (oq == null || ArchiveZip.qualityRank(oq) <= ArchiveZip.qualityRank(curQ)) continue;
                         ArchiveZip.copyInto(of, cur);
                         ArchiveZip.writeSidecar(cur, oq);
-                        s.put("quality", oq);
                         curQ = oq;
+                    }
+                    if (curQ != null && !curQ.isEmpty() && ArchiveZip.qualityRank(curQ) > ArchiveZip.qualityRank(s.optString("quality", ""))) {
+                        s.put("quality", curQ);
                     }
                     s.put("status", "ok"); s.put("file", "media/" + cur.getName());
                     File th = own.get(md5 + "_thumb");
@@ -781,11 +808,22 @@ final class SyncEngine {
         }
     }
 
+    /** Cross-device/cross-account deduplication key: group server seq is global across phones; fallback to local id. */
+    static String msgMergeKey(JSONObject m, boolean isC2c) {
+        if (!isC2c) {
+            long seq = m.optLong("seq", 0);
+            if (seq > 0) return "seq:" + seq;
+        }
+        return "id:" + m.optString("id", "");
+    }
+
     static void crossSync(Context ctx, String myUin, JSONObject g, File mediaDir, Set<String> ignored) throws Exception {
         File vault = vault(ctx);
         File[] pdirs = new File(vault, "profiles").listFiles();
         if (pdirs == null) return;
         String gid = g.getString("id");
+        boolean isC2c = "c2c".equals(g.optString("chatType", "group"));
+        if (isC2c) return; // Private chats are scoped to each account; cross-account merge applies to groups
         List<JSONObject> otherGroups = new ArrayList<>();
         List<Map<String, File>> otherIndexes = new ArrayList<>();
         for (File pd : pdirs) {
@@ -797,8 +835,11 @@ final class SyncEngine {
         }
         if (otherGroups.isEmpty()) return;
         JSONArray msgs = g.getJSONArray("messages");
-        Map<String, JSONObject> byId = new LinkedHashMap<>();
-        for (int i = 0; i < msgs.length(); i++) byId.put(msgs.getJSONObject(i).getString("id"), msgs.getJSONObject(i));
+        Map<String, JSONObject> byKey = new LinkedHashMap<>();
+        for (int i = 0; i < msgs.length(); i++) {
+            JSONObject m = msgs.getJSONObject(i);
+            byKey.put(msgMergeKey(m, false), m);
+        }
         int added = 0;
         for (JSONObject og : otherGroups) {
             JSONArray omS = og.optJSONArray("members");
@@ -811,14 +852,26 @@ final class SyncEngine {
             JSONArray om = og.optJSONArray("messages");
             if (om != null) for (int i = 0; i < om.length(); i++) {
                 JSONObject m = om.getJSONObject(i);
-                String mid = m.optString("id", "");
-                if (mid.isEmpty()) continue;
-                JSONObject cur = byId.get(mid);
-                if (cur == null) { try { m.put("cross", true); } catch (Exception ignored2) {} msgs.put(m); byId.put(mid, m); added++; }
-                else {
-                    Map<String, JSONObject> byMd5 = new HashMap<>();
-                    collectByMd5(m.optJSONArray("segments"), byMd5);
-                    fillFromOther(cur.optJSONArray("segments"), byMd5);
+                String key = msgMergeKey(m, false);
+                if ("id:".equals(key)) continue;
+                JSONObject cur = byKey.get(key);
+                if (cur == null) {
+                    JSONObject clone = new JSONObject(m.toString());
+                    clone.put("cross", true);
+                    JSONObject sd = clone.optJSONObject("sender");
+                    String suin = sd == null ? "" : sd.optString("uin", "");
+                    clone.put("self", !myUin.isEmpty() && myUin.equals(suin));
+                    msgs.put(clone); byKey.put(key, clone); added++;
+                } else {
+                    JSONArray cseg = cur.optJSONArray("segments");
+                    JSONArray oseg = m.optJSONArray("segments");
+                    if ((cseg == null || cseg.length() == 0) && oseg != null && oseg.length() > 0) {
+                        cur.put("segments", new JSONArray(oseg.toString()));
+                    } else {
+                        Map<String, JSONObject> byMd5 = new HashMap<>();
+                        collectByMd5(oseg, byMd5);
+                        fillFromOther(cseg, byMd5);
+                    }
                 }
             }
         }
