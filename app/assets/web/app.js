@@ -1191,7 +1191,15 @@ function messageHtml(msg, grpCls) {
   if (segs.length === 1 && segs[0].k === 'system' && !(msg.reactions && msg.reactions.length)) {
     const sub = segs[0].subtype || '';
     const ico = sub === 'poke' ? '👉 ' : sub === 'reaction' ? '✨ ' : sub === 'call' ? '📞 ' : '';
-    return `<div class="msg-sys" data-mid="${escAttr(msg.id)}"><span class="sys-pill">${ico}${highlightEsc(segs[0].text || '系统消息')}</span></div>`;
+    let sysTxt = String(segs[0].text || '系统消息');
+    // Belt-and-suspenders: resolve any leftover u_... UIDs from current group members/profile
+    sysTxt = sysTxt.replace(/\bu_[A-Za-z0-9_-]{8,}\b/g, (u) => {
+      const m = state.membersByUid && state.membersByUid[u];
+      if (m) return m.card || m.name || u;
+      if (state.profile && state.profile.uid === u) return state.profile.nickname || '你';
+      return u;
+    });
+    return `<div class="msg-sys" data-mid="${escAttr(msg.id)}"><span class="sys-pill">${ico}${highlightEsc(sysTxt)}</span></div>`;
   }
   const si = senderInfo(msg);
   const isMe = !!msg.self;

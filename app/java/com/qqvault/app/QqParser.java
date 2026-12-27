@@ -331,18 +331,57 @@ final class QqParser {
     }
 
     static String resolveName(Result res, String uid, String uin, String fallback) {
-        if (fallback != null && !fallback.trim().isEmpty()) return fallback.trim();
+        if (fallback != null && !fallback.trim().isEmpty() && !fallback.trim().startsWith("u_")) return fallback.trim();
         if (res != null) {
-            if (uid != null && !uid.isEmpty()) {
-                String n = res.nameByUid.get(uid);
+            for (String key : new String[]{uid, uin}) {
+                if (key == null || key.isEmpty()) continue;
+                String n = res.nameByUid.get(key);
                 if (n != null && !n.isEmpty()) return n;
-            }
-            if (uin != null && !uin.isEmpty()) {
-                String n = res.nameByUin.get(uin);
+                n = res.nameByUin.get(key);
                 if (n != null && !n.isEmpty()) return n;
             }
         }
-        return (uin != null && !uin.isEmpty()) ? uin : "";
+        if (fallback != null && !fallback.trim().isEmpty()) return fallback.trim();
+        return (uin != null && !uin.isEmpty()) ? uin : (uid == null ? "" : uid);
+    }
+
+    private static String decodeFaceEmoji(String typeStr, String idStr) {
+        if (idStr == null || idStr.isEmpty()) return "";
+        try {
+            int id = Integer.parseInt(idStr.trim());
+            int type = (typeStr == null || typeStr.isEmpty()) ? 1 : Integer.parseInt(typeStr.trim());
+            if (type == 2 || id > 1000) {
+                return new String(Character.toChars(id));
+            }
+            switch (id) {
+                case 0: return "😮"; case 1: return "😒"; case 2: return "😍"; case 3: return "😳"; case 4: return "😎";
+                case 5: return "😢"; case 6: return "😊"; case 7: return "🤐"; case 8: return "😴"; case 9: return "😭";
+                case 10: return "😅"; case 11: return "😡"; case 12: return "😜"; case 13: return "😁"; case 14: return "🙂";
+                case 15: return "😞"; case 16: return "😎"; case 18: return "😫"; case 19: return "🤮"; case 20: return "🤭";
+                case 21: return "🥰"; case 22: return "🙄"; case 23: return "😤"; case 24: return "😋"; case 25: return "😪";
+                case 26: return "😱"; case 27: return "😓"; case 28: return "😄"; case 29: return "😌"; case 30: return "💪";
+                case 32: return "❓"; case 33: return "🤫"; case 34: return "😵"; case 37: return "💀"; case 38: return "🔨";
+                case 39: return "👋"; case 42: return "❤️"; case 46: return "🐷"; case 49: return "🤗"; case 53: return "🎂";
+                case 54: return "⚡"; case 55: return "💣"; case 59: return "💩"; case 60: return "☕"; case 63: return "🌹";
+                case 64: return "🥀"; case 66: return "❤️"; case 67: return "💔"; case 69: return "🎁"; case 74: return "☀️";
+                case 75: return "🌙"; case 76: return "👍"; case 77: return "👎"; case 78: return "🤝"; case 79: return "✌️";
+                case 85: return "💋"; case 89: return "🍉"; case 96: return "😰"; case 97: return "😅"; case 99: return "👏";
+                case 101: return "😏"; case 104: return "🥱"; case 106: return "🥺"; case 108: return "😈"; case 109: return "😘";
+                case 111: return "🥺"; case 112: return "🔪"; case 113: return "🍺"; case 118: return "🙏"; case 120: return "✊";
+                case 122: return "🤟"; case 123: return "🙅"; case 124: return "👌"; case 144: return "🎉"; case 173: return "😭";
+                case 174: return "🤷"; case 175: return "😍"; case 178: return "😏"; case 179: return "🐶"; case 182: return "😂";
+                case 187: return "👻"; case 212: return "🤔"; case 264: return "🤦"; case 270: return "🤔"; case 271: return "🍉";
+                case 273: return "🍋"; case 277: return "🐶"; case 281: return "😆"; case 282: return "🫡"; case 283: return "🤣";
+                case 284: return "😐"; case 285: return "🐟"; case 293: return "🐟"; case 294: return "🤩"; case 297: return "🙏";
+                case 298: return "🧧"; case 299: return "🐮"; case 306: return "💪"; case 307: return "🐱"; case 315: return "💪";
+                case 317: return "🐶"; case 318: return "🙏"; case 319: return "🫶"; case 320: return "🎉"; case 333: return "🎆";
+                case 339: return "😋"; case 342: return "🥲"; case 344: return "🤡"; case 350: return "🥰"; case 351: return "🔨";
+                case 353: return "🙏"; case 354: return "😳"; case 355: return "✌️"; case 356: return "🔥"; case 424: return "🔥";
+                default: return "[表情#" + id + "]";
+            }
+        } catch (Exception e) {
+            return "[表情#" + idStr + "]";
+        }
     }
 
     private static String parseGrayTipJson(String raw, Result res) {
@@ -363,6 +402,9 @@ final class QqParser {
                         String nm = resolveName(res, it.optString("uid", ""), it.optString("uin", ""),
                                 !txt.isEmpty() ? txt : it.optString("nick", it.optString("nm", "")));
                         if (!nm.isEmpty()) sb.append(nm);
+                    } else if ("face".equals(type)) {
+                        String em = decodeFaceEmoji(it.optString("faceType", "1"), it.optString("id", it.optString("faceId", "")));
+                        if (!em.isEmpty()) sb.append(em);
                     } else if (!txt.isEmpty()) {
                         sb.append(txt);
                     }
@@ -379,21 +421,23 @@ final class QqParser {
     private static String parseGrayTipXml(String xml, Result res) {
         if (xml == null || !xml.contains("<")) return "";
         StringBuilder sb = new StringBuilder();
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<(nor|qq|url|img)\\b([^>]*)>|([^<]+)").matcher(xml);
+        // Match ANY XML tag first so unknown/wrapper tags (<gtip>, </gtip>, </face>, etc.) never leak into plain text!
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<(/?)([a-zA-Z0-9_:-]+)([^>]*)>|([^<]+)").matcher(xml);
         while (m.find()) {
-            String tag = m.group(1);
-            String attrs = m.group(2);
-            String plain = m.group(3);
+            String plain = m.group(4);
             if (plain != null) {
-                String t = unescapeXml(plain).trim();
-                if (!t.isEmpty()) sb.append(t);
+                String t = unescapeXml(plain);
+                if (!t.trim().isEmpty()) sb.append(t);
                 continue;
             }
-            if (tag == null || attrs == null) continue;
-            if ("nor".equals(tag) || "url".equals(tag)) {
+            boolean isClose = "/".equals(m.group(1));
+            if (isClose) continue;
+            String tag = m.group(2);
+            String attrs = m.group(3) == null ? "" : m.group(3);
+            if ("nor".equalsIgnoreCase(tag) || "url".equalsIgnoreCase(tag)) {
                 String txt = xmlAttr(attrs, "txt");
                 if (!txt.isEmpty()) sb.append(txt);
-            } else if ("qq".equals(tag)) {
+            } else if ("qq".equalsIgnoreCase(tag)) {
                 String txt = xmlAttr(attrs, "txt");
                 if (txt.isEmpty()) txt = xmlAttr(attrs, "nick");
                 if (txt.isEmpty()) txt = xmlAttr(attrs, "nm");
@@ -401,7 +445,12 @@ final class QqParser {
                 String uid = xmlAttr(attrs, "uid");
                 String nm = resolveName(res, uid, uin, txt);
                 if (!nm.isEmpty()) sb.append(nm);
-            } else if ("img".equals(tag)) {
+            } else if ("face".equalsIgnoreCase(tag)) {
+                String ftype = xmlAttr(attrs, "type");
+                String fid = xmlAttr(attrs, "id");
+                String em = decodeFaceEmoji(ftype, fid);
+                if (!em.isEmpty()) sb.append(em);
+            } else if ("img".equalsIgnoreCase(tag)) {
                 String alt = xmlAttr(attrs, "alt");
                 if (!alt.isEmpty()) sb.append(alt);
             }
@@ -830,6 +879,26 @@ final class QqParser {
                 g.getJSONArray("members").put(mem);
             }
             cm.close();
+
+            // pre-index sender uid/uin -> display name from group_msg_table so graytip XML/JSON always resolves nicknames
+            try {
+                String selfNick0 = profile.optString("nickname", "");
+                if (!uid.isEmpty() && !selfNick0.isEmpty()) res.nameByUid.putIfAbsent(uid, selfNick0);
+                if (!uin.isEmpty() && !selfNick0.isEmpty()) res.nameByUin.putIfAbsent(uin, selfNick0);
+                Cursor cs = nt.rawQuery("select distinct \"40020\",\"40033\",\"40090\",\"40093\" from group_msg_table", null);
+                while (cs.moveToNext()) {
+                    String su = cs.isNull(0) ? "" : cs.getString(0);
+                    String sq = cs.isNull(1) ? "" : cs.getString(1);
+                    String sc = cs.isNull(2) ? "" : cs.getString(2);
+                    String sn = cs.isNull(3) ? "" : cs.getString(3);
+                    String disp = !sc.trim().isEmpty() ? sc.trim() : sn.trim();
+                    if (!disp.isEmpty()) {
+                        if (!su.isEmpty()) res.nameByUid.putIfAbsent(su, disp);
+                        if (!sq.isEmpty() && !"0".equals(sq)) res.nameByUin.putIfAbsent(sq, disp);
+                    }
+                }
+                cs.close();
+            } catch (Exception ignored) {}
 
             // messages
             boolean has40062 = hasColumn(nt, "group_msg_table", "40062");
