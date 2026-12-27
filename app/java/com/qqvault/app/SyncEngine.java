@@ -536,6 +536,7 @@ final class SyncEngine {
                 try { crossSync(ctx, id.uin, g, mediaDir, ignoredMedia); } catch (Exception e) { log("交叉同步失败(不影响): " + e.getMessage()); }
             }
             markIgnored(g.getJSONArray("messages"), ignoredMedia);
+            /* 旧版按缓存修改时间猜测嵌套转发图片的逻辑已停用（已由 QqParser 全局 resid / 唯一摘要精确关联替代）
             if (settings.optBoolean("inferNestedImages", false)) {
                 try {
                     List<NestedTarget> targets = collectNestedTargets(g);
@@ -551,6 +552,7 @@ final class SyncEngine {
                     }
                 } catch (Exception e) { log("嵌套图片推断失败(不影响): " + e.getMessage()); }
             }
+            */
             // sort messages by ts, seq, id
             JSONArray sorted = sortMessages(g.getJSONArray("messages"));
             g.put("messages", sorted);

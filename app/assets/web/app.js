@@ -1350,11 +1350,13 @@ function openForward(seg, msg) {
         html += `<button class="gal-cell nested-inf-cell" data-file="${escAttr(inf.file)}" data-md5="${escAttr(inf.md5 || '')}"><span class="inferred-tag cell-tag">推断</span><img loading="lazy" src="${escAttr(mediaUrl(inf.file))}" alt=""><span class="date-tag">${esc(fmtDate(inf.ts || 0).slice(5))}</span></button>`;
       });
       html += `</div>`;
-    } else if ((seg.preview || []).some((t) => String(t).includes('[图片]'))) {
+    } /* 旧版按缓存时间推断提示已停用
+    else if ((seg.preview || []).some((t) => String(t).includes('[图片]'))) {
       html += state.settings.inferNestedImages
         ? `<div class="hint" style="white-space:normal;margin-top:8px">已开启“补嵌套聊天记录图”（时间范围 ${inferRangeLabel(state.settings.inferNestedRangeHours || 0)}），但没有匹配到 QQ 缓存图片。</div>`
         : `<div class="hint" style="white-space:normal;margin-top:8px">未开启“补嵌套聊天记录图”，可在设置里开启（按时间匹配缓存图，可能错读）。</div>`;
     }
+    */
     html += `<div class="hint" style="white-space:normal;margin-top:8px">QQ 本地数据库里这条转发只有摘要，没有子消息明细（需要联网才能拉取）。</div></div>`;
   } else {
     let lastDate = '';
@@ -1978,8 +1980,9 @@ async function openSettings() {
       <div class="set-row"><div><div>同步撤回</div><div class="desc">源库消失的消息标记为“已撤回”；关闭则保留</div></div><div class="switch ${s.syncRetractions ? 'on' : ''}" data-toggle="syncRetractions"></div></div>
       <div class="set-row"><div><div>跨账号同群补齐</div><div class="desc">同群号不同账号自动合并缺失消息并升级画质</div></div><div class="switch ${s.experimentalCrossSync !== false ? 'on' : ''}" data-toggle="experimentalCrossSync"></div></div>
       <div class="set-row"><div><div>调试日志</div><div class="desc">记录耗时、前端错误与崩溃日志，不含聊天内容与密钥</div></div><div class="switch ${s.debugLog === true ? 'on' : ''}" data-toggle="debugLog"></div></div>
+      <!-- 旧版按缓存时间补嵌套聊天记录图与时间范围滑条已注释停用
       <div class="set-row"><div><div>补嵌套聊天记录图</div><div class="desc">实验性：按缓存修改时间匹配未引用图，可能错读</div></div><div class="switch ${s.inferNestedImages === true ? 'on' : ''}" data-toggle="inferNestedImages"></div></div>
-      ${s.inferNestedImages ? `<div class="set-row"><div><div>时间匹配范围</div><div class="desc" id="infer-range-label">${inferRangeLabel(s.inferNestedRangeHours || 0)}</div></div><input type="range" id="infer-range" min="0" max="72" step="1" value="${Number(s.inferNestedRangeHours || 0)}" style="width:42%;max-width:160px"></div>` : ''}
+      -->
     </div>
     <div class="log hidden" id="sync-log"></div>
   </div>
@@ -1992,7 +1995,7 @@ async function openSettings() {
       <div class="set-row"><div><div>导入归档包</div><div class="desc">高画质感知合并，不降级已有原图</div></div><button class="btn secondary" id="import-btn">导入</button></div>
       <div class="set-row"><div><div>永久删除管理</div><div class="desc">当前忽略 ${igCount} 张图片，可随时恢复</div></div><button class="btn secondary" id="ignored-btn">管理</button></div>
       <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">只补缺失不删改，QQ 是否识别不保证</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
-      <div class="set-row"><div><div>删除全部嵌套推断图片</div><div class="desc">清理所有账号的推断图与孤儿文件</div></div><button class="btn secondary" id="clean-infer-btn">清除</button></div>
+      <div class="set-row"><div><div>清理旧推断图与孤儿文件</div><div class="desc">清理历史上残留的推断图与未被归档引用的孤儿媒体文件</div></div><button class="btn secondary" id="clean-infer-btn">清除</button></div>
       <div class="set-row"><div><div>导出调试日志</div><div class="desc">打包环境、同步历史与错误日志为 .zip</div></div><button class="btn secondary" id="debug-export-btn">导出</button></div>
     </div>
     <div class="hint" style="margin-top:8px">账号 ${esc(state.active || '—')} · 群 ${esc(state.gid || '—')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 媒体 ${state.mediaItems.length} 项<br>所有媒体均保存在 App 私有目录，系统相册不可见。</div>
