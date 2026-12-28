@@ -19,17 +19,24 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Root-based read-only QQ snapshot -> private vault (JSON + media). */
 final class SyncEngine {
+    static String QQ_DATA = "/data/user/0/com.tencent.mobileqq";
     static String QQ_DB = "/data/user/0/com.tencent.mobileqq/databases/nt_db";
     static String QQ_UID = "/data/user/0/com.tencent.mobileqq/files/uid";
     static String QQ_MEDIA = "/data/media/0/Android/data/com.tencent.mobileqq/Tencent/MobileQQ";
+    private static final Pattern UID_TOKEN_RE = Pattern.compile("u_[A-Za-z0-9_-]{18,32}");
+    private static final Pattern BEACON_PAIR_RE = Pattern.compile("\"home_uin\"\\s*:\\s*\"([0-9]{5,12})\"[^\\}]{0,120}\"uid\"\\s*:\\s*\"(u_[A-Za-z0-9_-]{18,32})\"");
+    private static final Pattern UIN_UID_HASH_RE = Pattern.compile("([0-9]{5,12})###(u_[A-Za-z0-9_-]{18,32})");
 
     static final AtomicBoolean RUNNING = new AtomicBoolean(false);
     static volatile String phase = "";
@@ -117,6 +124,81 @@ final class SyncEngine {
         if (alt != null) sb.append(" ").append(shEscape(quality)).append(" ").append(shEscape(alt));
     }
 
+    static String fmtSize(long b) {
+        if (b < 1024) return b + " B";
+        if (b < 1024L * 1024) return String.format(Locale.US, "%.1f KB", b / 1024.0);
+        if (b < 1024L * 1024 * 1024) return String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0));
+        return String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0));
+    }
+
+    static String ntDirForUid(String uid) {
+        return "nt_qq_" + md5hex(md5hex(uid) + "nt_kernel");
+    }
+
+    static java.lang.Process startRootCmd(String cmd) throws Exception {
+        String[] cands = {"su", "/system/bin/su", "/system/xbin/su", "/data/adb/ksu/bin/su", "/data/adb/magisk/su"};
+        Exception last = null;
+        for (String c : cands) {
+            try { return new ProcessBuilder(c, "-c", cmd).redirectErrorStream(false).start(); }
+            catch (java.io.IOException e) { last = e; }
+        }
+        throw new RuntimeException("找不到 su（请在 root 管理器里授权）: " + last);
+    }
+
+    /** Zero-copy streaming decrypt from a root-owned QQ database straight into plainOut (no encrypted DB copy on disk). */
+    static void rootDecryptDb(final String label, String remoteDb, String remoteWal, long dbSize, long walSize,
+                              File plainOut, File tmpWal, final String uidHash) throws Exception {
+        java.lang.Process p = startRootCmd("cat -- " + shEscape(remoteDb));
+        SqlCipherDecrypt.Keys keys;
+        ByteArrayOutputStream eb = new ByteArrayOutputStream();
+        Thread errDrainer = new Thread(() -> {
+            try (InputStream ein = p.getErrorStream()) {
+                byte[] b = new byte[1024]; int n;
+                while ((n = ein.read(b)) > 0 && eb.size() < 4096) eb.write(b, 0, n);
+            } catch (Exception ignored) {}
+        }, "qqv-err");
+        errDrainer.setDaemon(true);
+        errDrainer.start();
+        try (InputStream in = p.getInputStream()) {
+            SqlCipherDecrypt.ProgressListener pl = dbSize > 32L * 1024 * 1024 ? done -> {
+                int pct = (int) Math.min(99, (done * 100L) / Math.max(1L, dbSize));
+                phase = "流式解密 " + label + " (" + fmtSize(done) + " / " + fmtSize(dbSize) + " · " + pct + "%)";
+            } : null;
+            keys = SqlCipherDecrypt.decryptStream(in, plainOut, rand -> md5hex(uidHash + rand).getBytes(StandardCharsets.US_ASCII), pl);
+        } finally {
+            try { p.destroy(); } catch (Exception ignored) {}
+        }
+        int code = p.waitFor();
+        try { errDrainer.join(500); } catch (Exception ignored) {}
+        if (code != 0) {
+            String err = new String(eb.toByteArray(), StandardCharsets.UTF_8).trim();
+            if (!err.isEmpty()) throw new RuntimeException("读取库失败(" + code + "): " + err);
+        }
+        if (keys.zeroPages > 0 || keys.lockBypassPages > 0) {
+            log(label + " 解密特殊页: zero=" + keys.zeroPages + ", lockBypass=" + keys.lockBypassPages
+                    + (keys.notes.length() > 0 ? (" (" + keys.notes.toString().trim() + ")") : ""));
+        }
+        if (walSize > 32 && remoteWal != null && !remoteWal.isEmpty()) {
+            long usable = plainOut.getParentFile() != null ? plainOut.getParentFile().getUsableSpace() : 0;
+            if (walSize <= 128L * 1024 * 1024 && usable > walSize + 32L * 1024 * 1024) {
+                java.lang.Process wp = startRootCmd("cat -- " + shEscape(remoteWal));
+                try (InputStream win = wp.getInputStream(); FileOutputStream wout = new FileOutputStream(tmpWal)) {
+                    byte[] b = new byte[32768]; int n;
+                    while ((n = win.read(b)) > 0) wout.write(b, 0, n);
+                } finally {
+                    try { wp.destroy(); } catch (Exception ignored) {}
+                }
+                wp.waitFor();
+                try {
+                    SqlCipherDecrypt.applyWal(tmpWal, plainOut, keys);
+                    if (keys.walFramesApplied > 0) log(label + " 已合入 WAL " + keys.walFramesApplied + " 帧 (" + fmtSize(walSize) + ")");
+                } finally { tmpWal.delete(); }
+            } else {
+                log(label + " 跳过过大或空间不足的 WAL: " + fmtSize(walSize) + " (可用 " + fmtSize(usable) + ")");
+            }
+        }
+    }
+
     /** Run a shell script as root; tries common su locations if the first is missing. */
     static String runRoot(String scriptPath, File workDir) {
         String cmd = "sh " + shEscape(scriptPath);
@@ -135,53 +217,165 @@ final class SyncEngine {
     }
 
 
-    static final class Identity { String uin, uid, ntDirName, ntDirPath; }
+    static final class Identity {
+        String uin = "", uid = "", ntDirName = "", ntDirPath = "", source = "";
+        long lastMod = 0;
+        final Map<String, Long> dbSizes = new HashMap<String, Long>();
+    }
 
-    static List<Identity> findAllIdentities(File syncDir) throws Exception {
-        File uidDir = new File(syncDir, "uid");
-        File dbDir = new File(syncDir, "db");
-        List<String[]> cands = new ArrayList<>();
-        File[] ufiles = uidDir.listFiles();
-        if (ufiles != null) for (File f : ufiles) {
-            String n = f.getName();
-            int i = n.indexOf("###");
-            if (i > 0) cands.add(new String[]{n.substring(0, i), n.substring(i + 3)});
-        }
-        if (cands.isEmpty()) throw new RuntimeException("没有在 QQ 的 files/uid 里找到账号信息");
-        List<String> dirNames = new ArrayList<>();
-        File[] dirs = dbDir.listFiles();
-        if (dirs != null) for (File d : dirs) if (d.isDirectory() && d.getName().startsWith("nt_qq_")) dirNames.add(d.getName());
-        List<Identity> found = new ArrayList<>();
-        Set<String> seenUin = new HashSet<>();
-        for (String[] c : cands) {
-            if (!seenUin.add(c[0])) continue;
-            String pathHash = md5hex(md5hex(c[1]) + "nt_kernel");
-            String want = "nt_qq_" + pathHash;
-            for (String dn : dirNames) if (dn.equals(want)) {
-                Identity id = new Identity(); id.uin = c[0]; id.uid = c[1]; id.ntDirName = dn; id.ntDirPath = new File(dbDir, dn).getAbsolutePath();
-                found.add(id);
-                break;
+    private static void scanFileForUids(File f, Set<String> targetDirs, Map<String, Identity> matchedByDir, String sourceTag) {
+        if (f == null || !f.isFile() || f.length() == 0 || f.length() > 32L * 1024 * 1024) return;
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[256 * 1024];
+            String tail = "";
+            int n;
+            Map<String, String> uinByUid = new HashMap<String, String>();
+            while ((n = in.read(buf)) > 0) {
+                String chunk = tail + new String(buf, 0, n, StandardCharsets.ISO_8859_1);
+                Matcher pm = BEACON_PAIR_RE.matcher(chunk);
+                while (pm.find()) uinByUid.put(pm.group(2), pm.group(1));
+                Matcher hm = UIN_UID_HASH_RE.matcher(chunk);
+                while (hm.find()) uinByUid.put(hm.group(2), hm.group(1));
+                Matcher um = UID_TOKEN_RE.matcher(chunk);
+                while (um.find()) {
+                    String uid = um.group();
+                    String dn = ntDirForUid(uid);
+                    if (targetDirs.contains(dn)) {
+                        Identity cur = matchedByDir.get(dn);
+                        if (cur == null) {
+                            cur = new Identity();
+                            cur.uid = uid; cur.ntDirName = dn; cur.ntDirPath = QQ_DB + "/" + dn; cur.source = sourceTag;
+                            matchedByDir.put(dn, cur);
+                        }
+                        if (cur.uin.isEmpty() && uinByUid.containsKey(uid)) cur.uin = uinByUid.get(uid);
+                    }
+                }
+                tail = chunk.length() > 256 ? chunk.substring(chunk.length() - 256) : chunk;
+            }
+            for (Identity id : matchedByDir.values()) {
+                if (id.uin.isEmpty() && uinByUid.containsKey(id.uid)) id.uin = uinByUid.get(id.uid);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** Multi-source UID discovery + DB metadata probe (0 MB copied before decryption). */
+    static List<Identity> probeIdentities(Context ctx, File scripts, File uidMeta) throws Exception {
+        int appUid = Process.myUid();
+        File sh = new File(scripts, "probe_id.sh");
+        String s = "#!/system/bin/sh\n"
+                + "DB=" + shEscape(QQ_DB) + "\n"
+                + "UID_DIR=" + shEscape(QQ_UID) + "\n"
+                + "META=" + shEscape(uidMeta.getAbsolutePath()) + "\n"
+                + "rm -rf \"$META\"; mkdir -p \"$META\"\n"
+                + "if [ ! -d \"$DB\" ]; then echo PROBE_NO_DB; exit 0; fi\n"
+                + "for d in \"$DB\"/nt_qq_*; do\n"
+                + "  [ -d \"$d\" ] || continue\n"
+                + "  dn=$(basename \"$d\")\n"
+                + "  t1=$(stat -c '%Y' \"$d/nt_msg.db\" 2>/dev/null || echo 0)\n"
+                + "  t2=$(stat -c '%Y' \"$d/nt_msg.db-wal\" 2>/dev/null || echo 0)\n"
+                + "  tm=$t1; [ \"$t2\" -gt \"$tm\" ] 2>/dev/null && tm=$t2\n"
+                + "  echo \"NTDIR|$dn|$tm\"\n"
+                + "  for fn in nt_msg.db nt_msg.db-wal group_info.db group_info.db-wal profile_info.db profile_info.db-wal; do\n"
+                + "    if [ -f \"$d/$fn\" ]; then\n"
+                + "      sz=$(stat -c '%s' \"$d/$fn\" 2>/dev/null || echo 0)\n"
+                + "      echo \"DBSIZE|$dn|$fn|$sz\"\n"
+                + "    fi\n"
+                + "  done\n"
+                + "  for gf in \"$d\"/gpro*u_*.db; do\n"
+                + "    [ -f \"$gf\" ] && echo \"GPRO|$dn|$(basename \"$gf\")\"\n"
+                + "  done\n"
+                + "done\n"
+                + "if [ -d \"$UID_DIR\" ]; then\n"
+                + "  ls -1A \"$UID_DIR\" 2>/dev/null | while IFS= read -r f; do echo \"UIDFILE|$f\"; done\n"
+                + "fi\n"
+                + "echo PROBE_OK\n";
+        writeText(sh, s);
+        String out = runRoot(sh.getAbsolutePath(), ctx.getFilesDir());
+        if (out.contains("PROBE_NO_DB")) throw new RuntimeException("找不到 QQ 数据库目录（未安装 QQ 或未授权 root）");
+        if (!out.contains("PROBE_OK")) throw new RuntimeException("读取 QQ 账号信息失败: " + out.trim());
+
+        Map<String, Long> dirMtime = new LinkedHashMap<String, Long>();
+        Map<String, Map<String, Long>> dirSizes = new HashMap<String, Map<String, Long>>();
+        List<String> uidFiles = new ArrayList<String>();
+        List<String[]> gproFiles = new ArrayList<String[]>();
+        for (String line : out.split("\n")) {
+            if (line.startsWith("NTDIR|")) {
+                String[] p = line.split("\\|");
+                if (p.length >= 3) {
+                    long tm = 0; try { tm = Long.parseLong(p[2].trim()); } catch (Exception ignored) {}
+                    dirMtime.put(p[1], tm);
+                }
+            } else if (line.startsWith("DBSIZE|")) {
+                String[] p = line.split("\\|");
+                if (p.length >= 4) {
+                    long sz = 0; try { sz = Long.parseLong(p[3].trim()); } catch (Exception ignored) {}
+                    Map<String, Long> sm = dirSizes.get(p[1]);
+                    if (sm == null) { sm = new HashMap<String, Long>(); dirSizes.put(p[1], sm); }
+                    sm.put(p[2], sz);
+                }
+            } else if (line.startsWith("UIDFILE|")) {
+                String f = line.substring(8).trim();
+                if (!f.isEmpty()) uidFiles.add(f);
+            } else if (line.startsWith("GPRO|")) {
+                String[] p = line.split("\\|");
+                if (p.length >= 3) gproFiles.add(new String[]{p[1], p[2]});
             }
         }
-        if (found.isEmpty() && cands.size() == 1 && dirNames.size() == 1) {
-            Identity id = new Identity(); id.uin = cands.get(0)[0]; id.uid = cands.get(0)[1]; id.ntDirName = dirNames.get(0); id.ntDirPath = new File(dbDir, dirNames.get(0)).getAbsolutePath();
-            found.add(id);
+        if (dirMtime.isEmpty()) throw new RuntimeException("没有在 QQ 的 nt_db 里找到账号数据库目录");
+        log("探测到 " + dirMtime.size() + " 个账号目录，files/uid " + uidFiles.size() + " 项");
+
+        Map<String, Identity> matchedByDir = new LinkedHashMap<String, Identity>();
+        for (String n : uidFiles) {
+            int i = n.indexOf("###");
+            if (i <= 0) continue;
+            String uin = n.substring(0, i), uid = n.substring(i + 3);
+            String want = ntDirForUid(uid);
+            if (dirMtime.containsKey(want)) {
+                Identity id = new Identity();
+                id.uin = uin; id.uid = uid; id.ntDirName = want; id.ntDirPath = QQ_DB + "/" + want; id.source = "files/uid";
+                matchedByDir.put(want, id);
+            }
         }
-        if (found.isEmpty()) throw new RuntimeException("找不到与当前 QQ 账号匹配的 nt_msg.db 目录");
-        // Sort by most recently active nt_msg.db / wal mtime descending so active account on multi-account phones is always first.
-        Collections.sort(found, (a, b) -> Long.compare(identityLastMod(b), identityLastMod(a)));
+        for (String[] gf : gproFiles) {
+            String dn = gf[0], fn = gf[1];
+            Matcher m = UID_TOKEN_RE.matcher(fn);
+            while (m.find()) {
+                String uid = m.group();
+                if (ntDirForUid(uid).equals(dn) && !matchedByDir.containsKey(dn)) {
+                    Identity id = new Identity();
+                    id.uid = uid; id.ntDirName = dn; id.ntDirPath = QQ_DB + "/" + dn; id.source = "gpro-db";
+                    matchedByDir.put(dn, id);
+                }
+            }
+        }
+        if (matchedByDir.size() < dirMtime.size()) {
+            File shFb = new File(scripts, "probe_fallback.sh");
+            String fb = "#!/system/bin/sh\n"
+                    + "QD=" + shEscape(QQ_DATA) + "\n"
+                    + "META=" + shEscape(uidMeta.getAbsolutePath()) + "\n"
+                    + "mkdir -p \"$META\"\n"
+                    + "for f in \"$QD/databases/beacon_db_com.tencent.mobileqq\" \"$QD/shared_prefs/common_mmkv_configurations.xml\" \"$QD/files/mmkv/common_mmkv_configurations\" \"$QD/files/mmkv/qq_account_mmkv\" \"$QD/files/mmkv/nt_kernel_mmkv\"; do\n"
+                    + "  [ -f \"$f\" ] && cp -f \"$f\" \"$META/\" 2>/dev/null || true\n"
+                    + "done\n"
+                    + "chown -R " + appUid + ":" + appUid + " \"$META\" 2>/dev/null || true\n"
+                    + "chmod -R u+rwX \"$META\" 2>/dev/null || true\n"
+                    + "echo FB_OK\n";
+            writeText(shFb, fb);
+            try { runRoot(shFb.getAbsolutePath(), ctx.getFilesDir()); } catch (Exception ignored) {}
+            File[] mfs = uidMeta.listFiles();
+            if (mfs != null) for (File mf : mfs) scanFileForUids(mf, dirMtime.keySet(), matchedByDir, "fallback:" + mf.getName());
+        }
+
+        List<Identity> found = new ArrayList<Identity>(matchedByDir.values());
+        for (Identity id : found) {
+            Long tm = dirMtime.get(id.ntDirName);
+            id.lastMod = tm == null ? 0L : tm;
+            Map<String, Long> sm = dirSizes.get(id.ntDirName);
+            if (sm != null) id.dbSizes.putAll(sm);
+        }
+        if (found.isEmpty()) throw new RuntimeException("没有在 QQ 数据目录里找到可匹配的账号 UID");
+        Collections.sort(found, (a, b) -> Long.compare(b.lastMod, a.lastMod));
         return found;
-    }
-
-    private static long identityLastMod(Identity id) {
-        File dir = new File(id.ntDirPath);
-        long t1 = new File(dir, "nt_msg.db").lastModified();
-        long t2 = new File(dir, "nt_msg.db-wal").lastModified();
-        return Math.max(t1, t2);
-    }
-
-    static Identity findIdentity(File syncDir) throws Exception {
-        return findAllIdentities(syncDir).get(0);
     }
 
     static void run(Context ctx) { run(ctx, false); }
@@ -243,7 +437,7 @@ final class SyncEngine {
         return profiles;
     }
 
-    private static Snap prepare(Context ctx, JSONObject settings) throws Exception {
+    private static Snap prepare(Context ctx, JSONObject settings, boolean summaryOnly) throws Exception {
         File filesDir = ctx.getFilesDir();
         File vault = vault(ctx);
         vault.mkdirs();
@@ -252,60 +446,76 @@ final class SyncEngine {
         scripts.mkdirs();
         deleteTree(sync);
         sync.mkdirs();
-        int appUid = Process.myUid();
-        phase = "读取 QQ 数据库（root 只读）";
-        log("开始同步");
-        File sh1 = new File(scripts, "sync_db.sh");
-        String s1 = "#!/system/bin/sh\nset -e\n"
-                + "OUT=" + shEscape(sync.getAbsolutePath()) + "\n"
-                + "rm -rf \"$OUT/db\" \"$OUT/uid\"\nmkdir -p \"$OUT/db\" \"$OUT/uid\"\n"
-                + "cp -a " + shEscape(QQ_DB) + "/. \"$OUT/db/\" 2>/dev/null || true\n"
-                + "cp -a " + shEscape(QQ_UID) + "/. \"$OUT/uid/\" 2>/dev/null || true\n"
-                + "chown -R " + appUid + ":" + appUid + " \"$OUT/db\" \"$OUT/uid\" 2>/dev/null || true\n"
-                + "chmod -R u+rwX \"$OUT/db\" \"$OUT/uid\" 2>/dev/null || true\n"
-                + "restorecon -R \"$OUT\" 2>/dev/null || true\n"
-                + "echo COPY_OK\n";
-        writeText(sh1, s1);
-        String out = runRoot(sh1.getAbsolutePath(), filesDir);
-        log("数据库已复制: " + (out.contains("COPY_OK") ? "OK" : out.trim()));
-        if (!out.contains("COPY_OK")) throw new RuntimeException("root 复制失败: " + out.trim());
+        File uidMeta = new File(sync, "uid_meta");
+        File plainDir = new File(sync, "plain");
+        plainDir.mkdirs();
+        File walTmpDir = new File(sync, "wal_tmp");
+        walTmpDir.mkdirs();
 
-        Identity id = findIdentity(sync);
-        log("账号 " + id.uin + " / " + id.uid + " / " + id.ntDirName);
-        File ntDir = new File(id.ntDirPath);
-        if (DEBUG_LOG) {
-            File[] dbs = ntDir.listFiles();
-            if (dbs != null) {
-                StringBuilder dlist = new StringBuilder();
-                for (File df : dbs) if (df.isFile() && df.getName().endsWith(".db")) {
-                    if (dlist.length() > 0) dlist.append(", ");
-                    dlist.append(df.getName()).append("(").append(df.length() / 1024).append("K)");
+        phase = "识别 QQ 账号与数据库";
+        long usable = filesDir.getUsableSpace();
+        log("开始同步（可用空间 " + fmtSize(usable) + "）");
+        List<Identity> allIds = probeIdentities(ctx, scripts, uidMeta);
+        deleteTree(uidMeta);
+        Identity id = allIds.get(0);
+        long szMsg = id.dbSizes.containsKey("nt_msg.db") ? id.dbSizes.get("nt_msg.db") : 0L;
+        long szGrp = id.dbSizes.containsKey("group_info.db") ? id.dbSizes.get("group_info.db") : 0L;
+        long szPro = id.dbSizes.containsKey("profile_info.db") ? id.dbSizes.get("profile_info.db") : 0L;
+        long needDbBytes = szMsg + szGrp + szPro;
+        log("账号 " + (id.uin.isEmpty() ? id.ntDirName : id.uin) + " / " + id.ntDirName
+                + "，核心库 " + fmtSize(needDbBytes) + " (nt_msg=" + fmtSize(szMsg) + ", group=" + fmtSize(szGrp) + ", profile=" + fmtSize(szPro) + ")");
+        if (needDbBytes > 0 && usable < needDbBytes + 64L * 1024 * 1024) {
+            deleteTree(sync);
+            throw new RuntimeException("设备剩余空间不足以解密聊天库（可用 " + fmtSize(usable) + "，需要约 " + fmtSize(needDbBytes + 64L * 1024 * 1024) + "），请先清理手机空间后再同步。");
+        }
+
+        // Determine selected groups BEFORE parsing so unselected chats are skipped for huge speed & RAM savings!
+        Set<String> selectedGroups = null;
+        if (!summaryOnly && !id.uin.isEmpty()) {
+            JSONObject selObj = settings.optJSONObject("selectedGroups");
+            if (selObj != null) {
+                JSONArray sa = selObj.optJSONArray(id.uin);
+                if (sa != null && sa.length() > 0) {
+                    selectedGroups = new HashSet<String>();
+                    for (int i = 0; i < sa.length(); i++) selectedGroups.add(sa.optString(i));
                 }
-                dlog("DEBUG nt_db 库列表: " + dlist);
             }
         }
-        File plainDir = new File(sync, "plain"); plainDir.mkdirs();
-        String uidHash = md5hex(id.uid);
-        for (String name : new String[]{"nt_msg", "group_info", "profile_info"}) {
-            File raw = new File(ntDir, name + ".db");
-            if (!raw.exists()) { log("跳过缺失: " + name + ".db"); continue; }
-            byte[] rawBytes = SqlCipherDecrypt.readAll(raw);
-            String rand = SqlCipherDecrypt.readRand(rawBytes);
-            if (rand == null) throw new RuntimeException("无法读取 " + name + ".db 头部随机串");
-            String key = md5hex(uidHash + rand);
-            File wal = new File(ntDir, name + ".db-wal");
-            phase = "解密 " + name + ".db";
-            SqlCipherDecrypt.decrypt(raw, wal.exists() ? wal : null, new File(plainDir, name + ".db"), key.getBytes(StandardCharsets.US_ASCII));
-            log("解密 " + name + ".db 完成");
+
+        QqParser.Result res;
+        try {
+            String uidHash = md5hex(id.uid);
+            for (String name : new String[]{"nt_msg", "group_info", "profile_info"}) {
+                long dsz = id.dbSizes.containsKey(name + ".db") ? id.dbSizes.get(name + ".db") : 0L;
+                long wsz = id.dbSizes.containsKey(name + ".db-wal") ? id.dbSizes.get(name + ".db-wal") : 0L;
+                if (dsz <= 0) { log("跳过缺失: " + name + ".db"); continue; }
+                phase = "流式解密 " + name + ".db";
+                rootDecryptDb(name + ".db", id.ntDirPath + "/" + name + ".db", id.ntDirPath + "/" + name + ".db-wal",
+                        dsz, wsz, new File(plainDir, name + ".db"), new File(walTmpDir, name + ".db-wal"), uidHash);
+            }
+            log("数据库流式解密完成");
+
+            phase = summaryOnly ? "读取会话列表" : "解析消息与转发";
+            res = QqParser.parse(plainDir, id.uin, id.uid, selectedGroups, summaryOnly);
+            if (id.uin.isEmpty() && res.profile != null) {
+                String recovered = res.profile.optString("uin", "");
+                if (!recovered.isEmpty()) id.uin = recovered;
+            }
+            if (!summaryOnly) {
+                QqParser.resolveNestedForwards(res, vault);
+                int nestedTotal = res.nestedInlineResolved + res.nestedResidResolved + res.nestedPreviewResolved;
+                log("解析完成: " + res.groups.length() + " 个会话, " + res.media.size() + " 个媒体引用; 本地转发索引 "
+                        + res.forwardByResid.size() + " 条"
+                        + (nestedTotal > 0 ? (", 精确还原嵌套 " + nestedTotal + " 条(内嵌:" + res.nestedInlineResolved + " resid:" + res.nestedResidResolved + " 唯一摘要:" + res.nestedPreviewResolved + ")") : ""));
+            } else {
+                log("发现 " + res.groups.length() + " 个会话");
+            }
+        } finally {
+            // Free multi-GB decrypted plaintext DBs immediately before copying media files
+            deleteTree(plainDir);
+            deleteTree(walTmpDir);
         }
 
-        phase = "解析消息与转发";
-        QqParser.Result res = QqParser.parse(plainDir, id.uin, id.uid);
-        QqParser.resolveNestedForwards(res, vault);
-        int nestedTotal = res.nestedInlineResolved + res.nestedResidResolved + res.nestedPreviewResolved;
-        log("解析完成: " + res.groups.length() + " 个会话, " + res.media.size() + " 个媒体引用; 本地转发索引 "
-                + res.forwardByResid.size() + " 条"
-                + (nestedTotal > 0 ? (", 精确还原嵌套 " + nestedTotal + " 条(内嵌:" + res.nestedInlineResolved + " resid:" + res.nestedResidResolved + " 唯一摘要:" + res.nestedPreviewResolved + ")") : ""));
         Snap snap = new Snap();
         snap.filesDir = filesDir; snap.sync = sync; snap.scripts = scripts; snap.plainDir = plainDir; snap.id = id; snap.res = res;
         return snap;
@@ -314,20 +524,23 @@ final class SyncEngine {
     static JSONObject discoverGroups(Context ctx) throws Exception {
         if (!RUNNING.compareAndSet(false, true)) throw new RuntimeException("正在同步中，请稍候");
         lastError = null; LOG.clear(); T0 = System.currentTimeMillis();
+        File syncDir = new File(ctx.getFilesDir(), "sync");
         try {
             JSONObject settings = ensureSettings(ctx);
             DEBUG_LOG = settings.optBoolean("debugLog", false);
-            Snap snap = prepare(ctx, settings);
+            Snap snap = prepare(ctx, settings, true);
             JSONObject out = new JSONObject();
             out.put("ok", true); out.put("uin", snap.id.uin);
             out.put("groups", snap.res.groups);
             JSONObject sg = settings.optJSONObject("selectedGroups");
             if (sg != null && sg.optJSONArray(snap.id.uin) != null) out.put("selected", sg.optJSONArray(snap.id.uin));
-            deleteTree(snap.sync);
             return out;
         } catch (Throwable t) {
             throw new RuntimeException(t.getMessage() == null ? t.toString() : t.getMessage());
-        } finally { phase = ""; T0 = 0; RUNNING.set(false); }
+        } finally {
+            deleteTree(syncDir);
+            phase = ""; T0 = 0; RUNNING.set(false);
+        }
     }
 
     private static String computeDbFingerprint(Context ctx, JSONObject settings) {
@@ -369,8 +582,9 @@ final class SyncEngine {
             return;
         }
         JSONObject profiles = ensureProfiles(ctx);
-        Snap snap = prepare(ctx, settings);
+        Snap snap = prepare(ctx, settings, false);
         File filesDir = snap.filesDir, sync = snap.sync, scripts = snap.scripts;
+        try {
         Identity id = snap.id;
         QqParser.Result res = snap.res;
         int appUid = Process.myUid();
@@ -633,9 +847,11 @@ final class SyncEngine {
         settings.put("lastSyncAt", System.currentTimeMillis() / 1000);
         if (curFp != null && !curFp.isEmpty()) settings.put("lastDbFingerprint", curFp);
         writeText(settingsFile(ctx), settings.toString());
-        deleteTree(sync);
         phase = "";
         log("同步完成");
+        } finally {
+            deleteTree(sync);
+        }
     }
 
 

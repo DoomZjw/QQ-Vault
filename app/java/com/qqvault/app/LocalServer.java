@@ -240,6 +240,38 @@ final class LocalServer {
                 } catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
                 json(out, 200, o.toString()); return;
             }
+            if ("/api/app-info".equals(path)) {
+                try { json(out, 200, AppUpdater.appInfo(ctx).toString()); }
+                catch (Exception e) { json(out, 200, "{\"ok\":false}"); }
+                return;
+            }
+            if ("/api/check-update".equals(path)) {
+                JSONObject o = new JSONObject();
+                try { o = AppUpdater.checkLatest(ctx); }
+                catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                json(out, 200, o.toString()); return;
+            }
+            if ("/api/download-update".equals(path)) {
+                JSONObject o = new JSONObject();
+                try {
+                    if (AppUpdater.DL_RUNNING.get()) {
+                        o.put("ok", true); o.put("started", false); o.put("running", true);
+                    } else {
+                        JSONObject req = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                        boolean started = AppUpdater.startDownload(ctx, req.optString("url", ""));
+                        o.put("ok", started); o.put("started", started);
+                        if (!started) o.put("error", "下载地址不受支持或正在下载中");
+                    }
+                } catch (Exception e) {
+                    o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage());
+                }
+                json(out, 200, o.toString()); return;
+            }
+            if ("/api/update-status".equals(path)) {
+                try { json(out, 200, AppUpdater.getDownloadStatus().toString()); }
+                catch (Exception e) { json(out, 200, "{\"running\":false,\"error\":\"status error\"}"); }
+                return;
+            }
 
             if (path.startsWith("/vault/")) {
                 String rel = path.substring("/vault/".length());

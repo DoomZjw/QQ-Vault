@@ -42,6 +42,8 @@ const state = {
   sidebarOpen: false, accountExpanded: false,
   syncing: false, syncLog: '', lastGid: {},
   pushedDepth: 0, overlayStack: [],
+  appInfo: { version: '1.3.0', author: 'DoomZjw', authorUrl: 'https://github.com/DoomZjw', repo: 'DoomZjw/QQ-Vault', repoUrl: 'https://github.com/DoomZjw/QQ-Vault' },
+  updateInfo: null, checkingUpdate: false, downloadingUpdate: false, updateDlStatus: null,
 };
 
 const LS = {
@@ -724,6 +726,14 @@ async function boot() {
   try {
     const profs = await apiGet('/vault/profiles.json');
     state.profiles = profs.profiles || [];
+    apiGet('/api/app-info').then((info) => { if (info && info.ok) state.appInfo = info; }).catch(() => {});
+    document.addEventListener('click', (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest('[data-ext-video]') : null;
+      if (btn && window.QQVaultBridge && window.QQVaultBridge.openExternalVideo) {
+        e.stopPropagation();
+        window.QQVaultBridge.openExternalVideo(state.active, btn.dataset.extVideo);
+      }
+    });
     try { state.settings = await apiGet('/api/settings'); } catch (e) { state.settings = await apiGet('/vault/settings.json').catch(() => ({})); }
     try { const th = await apiGet('/themes/index.json'); state.themes = th.themes || th || []; } catch (e) { state.themes = [{ id: 'qq', name: 'QQ 风格', file: 'qq.css' }]; }
     const saved = LS.get('ui', {});
@@ -1129,7 +1139,11 @@ function segHtml(s, msg) {
     case 'reply':
       return replyBoxHtml(s, msg);
     case 'video': {
-      if (s.file && s.status === 'ok') return `<div class="seg"><video class="seg-img" controls preload="metadata" poster="${s.thumb ? escAttr(mediaUrl(s.thumb)) : ''}" src="${escAttr(mediaUrl(s.file))}"></video></div>`;
+      if (s.file && s.status === 'ok') {
+        const extBtn = (window.QQVaultBridge && window.QQVaultBridge.openExternalVideo)
+          ? `<button class="vid-ext-chip" data-ext-video="${escAttr(s.file)}">外部播放器打开 ↗</button>` : '';
+        return `<div class="seg"><video class="seg-img" controls preload="metadata" poster="${s.thumb ? escAttr(mediaUrl(s.thumb)) : ''}" src="${escAttr(mediaUrl(s.file))}"></video>${extBtn}</div>`;
+      }
       if (s.thumb && s.status === 'thumb') return `<div class="seg"><div class="video-ph"><img src="${escAttr(mediaUrl(s.thumb))}" alt="视频封面" loading="lazy"><span class="play-badge">▶</span><span class="vnote">视频未缓存${s.duration ? ' · ' + fmtDuration(s.duration) : ''} · 在 QQ 里播放后再同步</span></div></div>`;
       return `<div class="placeholder-card">视频${s.duration ? ` · ${fmtDuration(s.duration)}` : ''}${s.name ? ` · ${esc(s.name)}` : ''}（QQ 本地未缓存）</div>`;
     }
@@ -1455,15 +1469,30 @@ function groupTiles(list) {
 
 function openVideoSheet(vid) {
   let html = '';
+  const canExt = !!(vid.status === 'ok' && vid.file && window.QQVaultBridge && window.QQVaultBridge.openExternalVideo);
   if (vid.status === 'ok' && vid.file) {
-    html = `<div style="text-align:center"><video controls autoplay playsinline style="width:100%;max-height:64vh;border-radius:12px;background:#000" poster="${vid.thumb ? escAttr(mediaUrl(vid.thumb)) : ''}" src="${escAttr(mediaUrl(vid.file))}"></video></div>`;
+    html = `<div style="text-align:center"><video id="sheet-vid" controls autoplay playsinline style="width:100%;max-height:64vh;border-radius:12px;background:#000" poster="${vid.thumb ? escAttr(mediaUrl(vid.thumb)) : ''}" src="${escAttr(mediaUrl(vid.file))}"></video></div>`;
   } else {
     html = `<div style="text-align:center">${vid.thumb ? `<img src="${escAttr(mediaUrl(vid.thumb))}" style="max-height:55vh;border-radius:12px">` : ''}<div class="hint" style="margin-top:10px">仅归档了视频封面。请先在 QQ 里点开播放完整视频后再同步。</div></div>`;
   }
   html += `<div class="hint" style="margin:10px 0">${esc(vid.sender)} · ${esc(fmtDateTime(vid.ts))}${vid.duration ? ' · ' + fmtDuration(vid.duration) : ''}</div>
+    ${canExt ? '<button class="menu-btn" id="vid-ext">用外部播放器观看（兼容 HEVC）</button>' : ''}
     ${vid.msgId ? '<button class="menu-btn primary" id="vid-locate">定位到聊天消息</button>' : ''}`;
   openSheet('视频预览', html);
-  const b = $('#vid-locate', $('#sheet-body'));
+  const body = $('#sheet-body');
+  const vEl = $('#sheet-vid', body);
+  if (vEl && canExt) {
+    vEl.addEventListener('loadedmetadata', () => {
+      if (vEl.videoWidth === 0) toast('该视频可能为 H.265/HEVC 编码，内置播放无画面，请点「用外部播放器观看」', 3600);
+    });
+    vEl.addEventListener('error', () => toast('内置播放失败，请点「用外部播放器观看」', 3000));
+  }
+  const eb = $('#vid-ext', body);
+  if (eb) eb.addEventListener('click', () => {
+    if (vEl) try { vEl.pause(); } catch (e) {}
+    window.QQVaultBridge.openExternalVideo(state.active, vid.file);
+  });
+  const b = $('#vid-locate', body);
   if (b) b.addEventListener('click', () => locateMessage(vid.msgId));
 }
 
@@ -1997,6 +2026,7 @@ async function openSettings() {
       <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">只补缺失不删改，QQ 是否识别不保证</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
       <div class="set-row"><div><div>清理旧推断图与孤儿文件</div><div class="desc">清理历史上残留的推断图与未被归档引用的孤儿媒体文件</div></div><button class="btn secondary" id="clean-infer-btn">清除</button></div>
       <div class="set-row"><div><div>导出调试日志</div><div class="desc">打包环境、同步历史与错误日志为 .zip</div></div><button class="btn secondary" id="debug-export-btn">导出</button></div>
+      <div class="set-row"><div><div>关于群藏</div><div class="desc">项目简介、检查新版本与开源仓库 · v${esc((state.appInfo && state.appInfo.version) || '1.3.0')}</div></div><button class="btn secondary" id="about-btn">查看</button></div>
     </div>
     <div class="hint" style="margin-top:8px">账号 ${esc(state.active || '—')} · 群 ${esc(state.gid || '—')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 媒体 ${state.mediaItems.length} 项<br>所有媒体均保存在 App 私有目录，系统相册不可见。</div>
   </div>`;
@@ -2044,6 +2074,7 @@ async function openSettings() {
     if (window.QQVaultBridge && window.QQVaultBridge.exportDebugLog) window.QQVaultBridge.exportDebugLog();
     else toast('导出调试日志在 App 内可用');
   });
+  $('#about-btn', body).addEventListener('click', openAboutSheet);
   $('#clean-infer-btn', body).addEventListener('click', () => {
     const warn = `<div class="set-group"><div class="hint" style="white-space:normal;line-height:1.7">删除所有账号里由缓存时间推断补入的嵌套转发图片？<br>会移除推断图片和孤儿文件，正常聊天图片不受影响。</div>
       <button class="menu-btn danger" id="clean-infer-yes">确认删除</button>
@@ -2070,6 +2101,133 @@ async function openSettings() {
     } catch (e) { toast('补缓存失败: ' + (e.message || e), 3000); }
     if (b) { b.disabled = false; b.textContent = '补缓存'; }
   });
+}
+
+function openExternalUrl(url) {
+  if (!url) return;
+  if (window.QQVaultBridge && window.QQVaultBridge.openExternal) window.QQVaultBridge.openExternal(url);
+  else window.open(url, '_blank', 'noopener');
+}
+
+function openAboutSheet() {
+  const info = state.appInfo || {};
+  const ver = info.version || '1.3.0';
+  const u = state.updateInfo;
+  const dl = state.updateDlStatus;
+  let updHtml = '';
+  if (state.checkingUpdate) {
+    updHtml = `<div class="desc" style="margin-top:8px">正在检查 GitHub 最新版本…</div>`;
+  } else if (u) {
+    if (!u.ok) {
+      updHtml = `<div class="desc" style="margin-top:8px">检查失败：${esc(u.error || '网络异常')}</div>`;
+    } else if (!u.hasUpdate) {
+      updHtml = `<div class="desc" style="margin-top:8px;color:var(--text)">当前已是最新版本（v${esc(u.latestVersion || ver)}）</div>`;
+    } else {
+      const sz = u.assetSize ? ` · ${fmtBytes(u.assetSize)}` : '';
+      let dlPart = '';
+      if (state.downloadingUpdate && dl) {
+        const pct = dl.total > 0 ? Math.min(100, Math.round((dl.done / dl.total) * 100)) : 0;
+        const indet = !dl.total;
+        dlPart = `<div class="upd-prog-bar ${indet ? 'indet' : ''}"><div class="upd-prog-fill" style="${indet ? '' : 'width:' + pct + '%'}"></div></div>
+          <div class="upd-prog-meta"><span>${esc(dl.phase || '下载中…')}</span><span>${dl.total ? `${fmtBytes(dl.done)} / ${fmtBytes(dl.total)} (${pct}%)` : fmtBytes(dl.done || 0)}</span></div>`;
+      } else if (dl && dl.error) {
+        dlPart = `<div class="desc" style="color:#ff3b30;margin-top:6px">下载失败：${esc(dl.error)}</div>`;
+      }
+      const canDl = !!(u.downloadUrl && window.QQVaultBridge && window.QQVaultBridge.installUpdateApk);
+      const ready = !!(dl && dl.ready && !state.downloadingUpdate);
+      updHtml = `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+        <div style="font-size:13px;font-weight:600">发现新版本 v${esc(u.latestVersion)}${esc(sz)}</div>
+        ${u.notes ? `<div class="about-upd-notes">${esc(u.notes)}</div>` : ''}
+        ${dlPart}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          ${canDl ? `<button class="btn" id="about-dl-btn" ${state.downloadingUpdate ? 'disabled' : ''}>${state.downloadingUpdate ? '下载中…' : (ready ? '立即安装' : '下载并安装')}</button>` : ''}
+          <button class="btn secondary" id="about-rel-btn">浏览器打开</button>
+        </div>
+      </div>`;
+    }
+  }
+  const html = `
+    <p class="about-desc"><b>群藏 (QQVault)</b> —— 把珍贵 Q 群与私聊回忆只读镜像到本地私密归档的个人工具。支持多套主题、媒体图墙、合并转发递归还原、跨账号同群补齐与独立离线 HTML 导出，内容不进系统相册，也不改动 QQ 原始数据。</p>
+    <div class="set-group"><h4>版本与更新</h4>
+      <div class="set-card">
+        <div class="set-row" style="display:block">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <div><div>当前版本 v${esc(ver)}</div><div class="desc">检查 GitHub Releases 最新安装包</div></div>
+            <button class="btn secondary" id="about-check-btn" ${state.checkingUpdate || state.downloadingUpdate ? 'disabled' : ''}>${state.checkingUpdate ? '检查中…' : '检查新版本'}</button>
+          </div>
+          ${updHtml}
+        </div>
+      </div>
+    </div>
+    <div class="set-group"><h4>项目信息</h4>
+      <div class="set-card">
+        <div class="set-row"><div><div>作者</div><div class="desc">${esc(info.author || 'DoomZjw')}</div></div><button class="btn secondary" id="about-author-btn">主页 ↗</button></div>
+        <div class="set-row"><div><div>开源仓库</div><div class="desc">${esc(info.repo || 'DoomZjw/QQ-Vault')}</div></div><button class="btn secondary" id="about-repo-btn">直达 ↗</button></div>
+      </div>
+    </div>
+    <button class="menu-btn" id="about-back">返回设置</button>`;
+  openSheet('关于群藏', html);
+  const body = $('#sheet-body');
+  $('#about-back', body).addEventListener('click', openSettings);
+  $('#about-check-btn', body).addEventListener('click', checkVaultUpdate);
+  const dlBtn = $('#about-dl-btn', body);
+  if (dlBtn) dlBtn.addEventListener('click', downloadVaultUpdate);
+  const relBtn = $('#about-rel-btn', body);
+  if (relBtn) relBtn.addEventListener('click', () => openExternalUrl((u && (u.htmlUrl || u.downloadUrl)) || (info.repoUrl + '/releases')));
+  $('#about-author-btn', body).addEventListener('click', () => openExternalUrl(info.authorUrl || 'https://github.com/DoomZjw'));
+  $('#about-repo-btn', body).addEventListener('click', () => openExternalUrl(info.repoUrl || 'https://github.com/DoomZjw/QQ-Vault'));
+}
+
+async function checkVaultUpdate() {
+  if (state.checkingUpdate) return;
+  state.checkingUpdate = true; state.updateDlStatus = null;
+  if ($('#sheet-title').textContent === '关于群藏') openAboutSheet();
+  try {
+    state.updateInfo = await apiGet('/api/check-update');
+  } catch (e) {
+    state.updateInfo = { ok: false, error: e.message || String(e) };
+  } finally {
+    state.checkingUpdate = false;
+    if ($('#sheet-title').textContent === '关于群藏') openAboutSheet();
+  }
+}
+
+async function downloadVaultUpdate() {
+  const u = state.updateInfo;
+  if (!u || !u.downloadUrl || state.downloadingUpdate) return;
+  if (state.updateDlStatus && state.updateDlStatus.ready) {
+    if (window.QQVaultBridge && window.QQVaultBridge.installUpdateApk) window.QQVaultBridge.installUpdateApk();
+    return;
+  }
+  state.downloadingUpdate = true;
+  state.updateDlStatus = { running: true, done: 0, total: u.assetSize || 0, phase: '正在启动下载…' };
+  if ($('#sheet-title').textContent === '关于群藏') openAboutSheet();
+  try {
+    const r = await apiPost('/api/download-update', { url: u.downloadUrl });
+    if (!r || !r.ok) throw new Error((r && r.error) || '无法开始下载');
+    for (let i = 0; i < 1800; i++) {
+      await new Promise((res) => setTimeout(res, 250));
+      const st = await apiGet('/api/update-status').catch(() => null);
+      if (!st) continue;
+      state.updateDlStatus = st;
+      if ($('#sheet-title').textContent === '关于群藏') openAboutSheet();
+      if (!st.running) {
+        state.downloadingUpdate = false;
+        if ($('#sheet-title').textContent === '关于群藏') openAboutSheet();
+        if (st.error) { toast('下载失败：' + st.error, 3400); return; }
+        if (st.ready) {
+          toast('下载完成，正在拉起系统安装器…', 2600);
+          if (window.QQVaultBridge && window.QQVaultBridge.installUpdateApk) window.QQVaultBridge.installUpdateApk();
+        }
+        return;
+      }
+    }
+  } catch (e) {
+    state.downloadingUpdate = false;
+    state.updateDlStatus = { error: e.message || String(e) };
+    if ($('#sheet-title').textContent === '关于群藏') openAboutSheet();
+    toast('下载失败：' + (e.message || e), 3200);
+  }
 }
 
 async function doSync() {

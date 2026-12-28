@@ -157,6 +157,36 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception e) { toast("无法打开链接"); } });
         }
 
+        @JavascriptInterface public void openExternalVideo(String uin, String file) {
+            runOnUiThread(() -> {
+                try {
+                    if (uin == null || file == null || uin.isEmpty() || file.isEmpty()) { toast("视频路径无效"); return; }
+                    String name = file.startsWith("media/") ? file.substring("media/".length()) : file;
+                    File f = new File(new File(SyncEngine.vault(MainActivity.this), "profiles/" + uin + "/media"), name);
+                    if (!f.isFile()) { toast("找不到已归档的视频文件"); return; }
+                    Uri uri = Uri.parse("content://" + VaultFileProvider.AUTHORITY + "/media/" + Uri.encode(uin) + "/" + Uri.encode(name));
+                    Intent vi = new Intent(Intent.ACTION_VIEW);
+                    vi.setDataAndType(uri, "video/mp4");
+                    vi.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(vi, "选择播放器观看视频"));
+                } catch (Exception e) { toast("无法调用外部播放器: " + e.getMessage()); }
+            });
+        }
+
+        @JavascriptInterface public void installUpdateApk() {
+            runOnUiThread(() -> {
+                try {
+                    File apk = AppUpdater.updateApkFile(MainActivity.this);
+                    if (!apk.isFile()) { toast("安装包未就绪"); return; }
+                    Uri uri = Uri.parse("content://" + VaultFileProvider.AUTHORITY + "/update.apk");
+                    Intent i = new Intent(Intent.ACTION_VIEW);
+                    i.setDataAndType(uri, "application/vnd.android.package-archive");
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Exception e) { toast("无法拉起安装器: " + e.getMessage()); }
+            });
+        }
+
         @JavascriptInterface public void copyText(String text) {
             runOnUiThread(() -> {
                 try {
