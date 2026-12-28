@@ -42,6 +42,12 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(urlparse(self.path).path)
         if path == "/api/status":
             return self._json({"mode": "preview", "syncing": False, "log": [], "error": None})
+        if path == "/api/discover-status":
+            return self._json({"running": False, "phase": "", "log": [], "error": None})
+        if path == "/api/task-status":
+            return self._json({"running": False, "kind": "", "title": "", "phase": "", "done": 0, "total": 0, "bytes": 0, "summary": "", "error": None})
+        if path == "/api/app-info":
+            return self._json({"ok": True, "version": "1.3.4", "author": "DoomZjw", "repo": "DoomZjw/QQ-Vault"})
         if path == "/api/settings":
             try: return self._json(json.load(open(SETTINGS)))
             except Exception: return self._json({})
