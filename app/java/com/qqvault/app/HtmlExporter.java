@@ -153,11 +153,17 @@ final class HtmlExporter {
         w.write("</main><div id=\"lb\"><img id=\"lbi\" alt=\"\"></div>");
 
         // Embedded deduplicated assets dictionary (streamed in chunks to avoid OOM)
+        File sharedMedia = (prof.getParentFile() != null && prof.getParentFile().getParentFile() != null)
+                ? new File(prof.getParentFile().getParentFile(), "media") : null;
         java.util.List<String> embedRels = new java.util.ArrayList<>();
         java.util.List<File> embedFiles = new java.util.ArrayList<>();
         for (String rel : assets) {
             if (rel == null || rel.isEmpty() || rel.contains("..") || rel.startsWith("/")) continue;
             File f = new File(prof, rel);
+            if (!f.isFile() && sharedMedia != null && rel.startsWith("media/")) {
+                File sf = new File(sharedMedia, rel.substring("media/".length()));
+                if (sf.isFile()) f = sf;
+            }
             if (!f.isFile() || f.length() == 0 || f.length() > 25L * 1024 * 1024) continue;
             if (!mimeOf(f.getName()).startsWith("image/")) continue;
             embedRels.add(rel);

@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -92,10 +93,12 @@ final class SyncEngine {
         taskPhase = error != null ? "失败" : "完成";
         TASK_RUNNING.set(false);
         try {
-            String ts = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new java.util.Date());
-            String line = ts + " kind=" + taskKind + " ms=" + ms + " done=" + taskDone + "/" + taskTotal
-                    + " bytes=" + taskBytes + " summary=" + taskSummary + " error=" + (error == null ? "null" : error) + "\n";
-            appendDebugLog(ctx, "debug/task-history.log", line);
+            if (debugEnabled(ctx)) {
+                String ts = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new java.util.Date());
+                String line = ts + " kind=" + taskKind + " ms=" + ms + " done=" + taskDone + "/" + taskTotal
+                        + " bytes=" + taskBytes + " summary=" + taskSummary + " error=" + (error == null ? "null" : error) + "\n";
+                appendDebugLog(ctx, "debug/task-history.log", line);
+            }
         } catch (Exception ignored) {}
     }
 
@@ -114,8 +117,106 @@ final class SyncEngine {
     }
 
     static File vault(Context c) { return new File(c.getFilesDir(), "vault"); }
+    static File sharedMediaDir(Context c) { return new File(vault(c), "media"); }
     static File settingsFile(Context c) { return new File(vault(c), "settings.json"); }
     static File profilesFile(Context c) { return new File(vault(c), "profiles.json"); }
+
+    /** Resolve a media file checking shared vault/media/ first, then legacy profiles/<uin>/media/. */
+    static File resolveMediaFile(Context ctx, String uin, String relOrName) {
+        if (relOrName == null || relOrName.isEmpty()) return null;
+        String name = relOrName.startsWith("media/") ? relOrName.substring("media/".length()) : relOrName;
+        if (name.contains("/") || name.contains("..")) {
+            return uin == null || uin.isEmpty() ? null : new File(new File(vault(ctx), "profiles/" + uin), relOrName);
+        }
+        File shared = new File(sharedMediaDir(ctx), name);
+        if (shared.isFile()) return shared;
+        if (uin != null && !uin.isEmpty()) {
+            File legacy = new File(vault(ctx), "profiles/" + uin + "/media/" + name);
+            if (legacy.isFile()) return legacy;
+        }
+        return shared;
+    }
+
+    static File findMediaFileAny(Context ctx, String uin, String md5) {
+        File f = findMediaFile(sharedMediaDir(ctx), md5);
+        if (f != null) return f;
+        if (uin != null && !uin.isEmpty()) {
+            return findMediaFile(new File(vault(ctx), "profiles/" + uin + "/media"), md5);
+        }
+        return null;
+    }
+
+    /**
+     * Move/consolidate a legacy per-profile media file into shared vault/media/ without duplicating.
+     * Keeps highest quality (raw/video > img > thumb), then larger size on equal rank, then tie-breaker.
+     * Returns bytes freed by deleting a duplicate (0 if moved cleanly as the sole copy).
+     */
+    static long promoteMediaToShared(File src, File sharedDir, String incomingQ, boolean preferIncomingOnTie) throws Exception {
+        if (src == null || !src.isFile()) return 0;
+        sharedDir.mkdirs();
+        String name = src.getName();
+        File srcQ = new File(src.getParentFile(), name + ".q");
+        if (incomingQ == null || incomingQ.isEmpty()) incomingQ = ArchiveZip.sidecarValue(src);
+        File dst = new File(sharedDir, name);
+        if (src.getCanonicalPath().equals(dst.getCanonicalPath())) return 0;
+        if (!dst.exists()) {
+            if (!src.renameTo(dst)) {
+                ArchiveZip.copyInto(src, dst);
+                src.delete();
+            }
+            File dstQ = new File(sharedDir, name + ".q");
+            if (srcQ.isFile()) {
+                if (!srcQ.renameTo(dstQ)) { ArchiveZip.copyInto(srcQ, dstQ); srcQ.delete(); }
+            } else if (incomingQ != null && !incomingQ.isEmpty()) {
+                ArchiveZip.writeSidecar(dst, incomingQ);
+            }
+            return 0;
+        }
+        String dstQVal = ArchiveZip.sidecarValue(dst);
+        int inR = ArchiveZip.qualityRank(incomingQ);
+        int dstR = ArchiveZip.qualityRank(dstQVal);
+        boolean takeIncoming = (inR > dstR) || (inR == dstR && src.length() > dst.length())
+                || (inR == dstR && src.length() == dst.length() && preferIncomingOnTie);
+        long freed;
+        if (takeIncoming) {
+            freed = dst.length();
+            dst.delete();
+            if (!src.renameTo(dst)) {
+                ArchiveZip.copyInto(src, dst);
+                src.delete();
+            }
+            if (incomingQ != null && !incomingQ.isEmpty()) ArchiveZip.writeSidecar(dst, incomingQ);
+            else if (srcQ.isFile()) { File dq = new File(sharedDir, name + ".q"); dq.delete(); srcQ.renameTo(dq); }
+            srcQ.delete();
+        } else {
+            freed = src.length();
+            src.delete();
+            srcQ.delete();
+        }
+        return freed;
+    }
+
+    /** Promote all legacy files in a profile's media/ dir into shared vault/media/ via fast O(1) renameTo. */
+    static long migrateProfileMediaToShared(File legacyMediaDir, File sharedDir, boolean preferIncomingOnTie) {
+        if (legacyMediaDir == null || !legacyMediaDir.isDirectory()) return 0;
+        File[] fs = legacyMediaDir.listFiles();
+        if (fs == null || fs.length == 0) return 0;
+        long freed = 0;
+        for (File f : fs) {
+            if (!f.isFile()) continue;
+            String n = f.getName();
+            if (n.endsWith(".q") || n.endsWith(".tmp")) continue;
+            try { freed += promoteMediaToShared(f, sharedDir, ArchiveZip.sidecarValue(f), preferIncomingOnTie); }
+            catch (Exception ignored) {}
+        }
+        // Clean leftover orphan .q/.tmp in legacy dir
+        File[] rem = legacyMediaDir.listFiles();
+        if (rem != null) for (File f : rem) {
+            String n = f.getName();
+            if (n.endsWith(".q") || n.endsWith(".tmp")) f.delete();
+        }
+        return freed;
+    }
 
     static void log(String s) {
         long el = T0 > 0 ? System.currentTimeMillis() - T0 : 0;
@@ -744,9 +845,11 @@ final class SyncEngine {
         if (iga != null) for (int i = 0; i < iga.length(); i++) ignoredMedia.add(iga.optString(i));
         log("已选群: " + (selectedGroups == null ? "全部" : selectedGroups.toString()) + ", 忽略媒体: " + ignoredMedia.size());
 
-        // profile dirs
+        // profile dirs + unified shared media pool (vault/media/ — zero duplication across accounts!)
         File profDir = new File(vault, "profiles/" + id.uin);
-        File mediaDir = new File(profDir, "media"); mediaDir.mkdirs();
+        File mediaDir = sharedMediaDir(ctx); mediaDir.mkdirs();
+        File legacyMediaDir = new File(profDir, "media");
+        migrateProfileMediaToShared(legacyMediaDir, mediaDir, true);
         File avDir = new File(profDir, "avatars"); avDir.mkdirs();
         File groupsDir = new File(profDir, "groups"); groupsDir.mkdirs();
 
@@ -756,11 +859,11 @@ final class SyncEngine {
         File sh2 = new File(scripts, "sync_media.sh");
         StringBuilder sb = new StringBuilder(65536);
         sb.append("#!/system/bin/sh\n");
-        sb.append("V=").append(shEscape(profDir.getAbsolutePath())).append("\n");
+        sb.append("MD=").append(shEscape(mediaDir.getAbsolutePath())).append("\n");
         sb.append("M=").append(shEscape(QQ_MEDIA)).append("\n");
         sb.append("[ -d \"$M\" ] || M='/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ'\n");
         sb.append("copy_one() {\n");
-        sb.append("  dest=\"$V/media/$1\"; md5=\"$2\"; oldrank=\"$3\"; oldq=\"$4\"; shift 4\n");
+        sb.append("  dest=\"$MD/$1\"; md5=\"$2\"; oldrank=\"$3\"; oldq=\"$4\"; shift 4\n");
         sb.append("  bestq=\"\"; bestp=\"\"\n");
         sb.append("  while [ $# -ge 2 ]; do\n");
         sb.append("    q=\"$1\"; p=\"$2\"; shift 2\n");
@@ -830,9 +933,9 @@ final class SyncEngine {
                 } else { preQuality.put(r.md5 + "_thumb", knownT); skippedBest++; }
             }
         }
-        sb.append("chown -R ").append(appUid).append(':').append(appUid).append(" \"$V/media\" 2>/dev/null || true\n");
-        sb.append("chmod -R u+rwX,go+rX \"$V/media\" 2>/dev/null || true\n");
-        sb.append("restorecon -R \"$V/media\" 2>/dev/null || true\n");
+        sb.append("chown -R ").append(appUid).append(':').append(appUid).append(" \"$MD\" 2>/dev/null || true\n");
+        sb.append("chmod -R u+rwX,go+rX \"$MD\" 2>/dev/null || true\n");
+        sb.append("restorecon -R \"$MD\" 2>/dev/null || true\n");
         sb.append("echo MEDIA_DONE\n");
         writeText(sh2, sb.toString());
 
@@ -1164,39 +1267,41 @@ final class SyncEngine {
                 if ("deleted".equals(s.optString("status"))) continue;
                 File cur = own.get(md5);
                 if (cur == null) {
-                    // Pick the highest-quality copy across all other accounts in one shot
+                    // Promote the highest-quality legacy copy across other accounts into shared mediaDir (O(1) rename, zero duplication!)
                     File bestOf = null; String bestQ = null; int bestRank = -1;
                     for (Map<String, File> om : others) {
                         File of = om.get(md5);
-                        if (of == null) continue;
+                        if (of == null || !of.isFile()) continue;
                         String oq = ArchiveZip.sidecarValue(of);
                         int r = ArchiveZip.qualityRank(oq);
                         if (bestOf == null || r > bestRank) { bestOf = of; bestQ = oq; bestRank = r; }
                     }
                     if (bestOf != null) {
+                        promoteMediaToShared(bestOf, mediaDir, bestQ, true);
                         File dst = new File(mediaDir, bestOf.getName());
-                        ArchiveZip.copyInto(bestOf, dst);
-                        if (bestQ != null) ArchiveZip.writeSidecar(dst, bestQ);
-                        own.put(md5, dst); cur = dst;
+                        if (dst.isFile()) { own.put(md5, dst); cur = dst; }
                     }
                 }
                 if (cur == null) {
                     for (Map<String, File> om : others) {
                         File of = om.get(md5 + "_thumb");
-                        if (of != null) { File dst = new File(mediaDir, of.getName()); ArchiveZip.copyInto(of, dst); own.put(md5 + "_thumb", dst); break; }
+                        if (of != null && of.isFile()) {
+                            promoteMediaToShared(of, mediaDir, "thumb", true);
+                            File dst = new File(mediaDir, of.getName());
+                            if (dst.isFile()) { own.put(md5 + "_thumb", dst); break; }
+                        }
                     }
                 }
                 if (cur != null) {
-                    // upgrade from another account's archive if its quality marker is higher
+                    // upgrade from another account's legacy archive if its quality marker is higher (promote, no copy dup)
                     String curQ = ArchiveZip.sidecarValue(cur);
                     if (curQ == null) curQ = s.optString("quality", "");
                     for (Map<String, File> om : others) {
                         File of = om.get(md5);
-                        if (of == null) continue;
+                        if (of == null || !of.isFile()) continue;
                         String oq = ArchiveZip.sidecarValue(of);
                         if (oq == null || ArchiveZip.qualityRank(oq) <= ArchiveZip.qualityRank(curQ)) continue;
-                        ArchiveZip.copyInto(of, cur);
-                        ArchiveZip.writeSidecar(cur, oq);
+                        promoteMediaToShared(of, mediaDir, oq, true);
                         curQ = oq;
                     }
                     if (curQ != null && !curQ.isEmpty() && ArchiveZip.qualityRank(curQ) > ArchiveZip.qualityRank(s.optString("quality", ""))) {
@@ -1204,7 +1309,14 @@ final class SyncEngine {
                     }
                     s.put("status", "ok"); s.put("file", "media/" + cur.getName());
                     File th = own.get(md5 + "_thumb");
-                    if (th == null) for (Map<String, File> om : others) { File of = om.get(md5 + "_thumb"); if (of != null) { File dst = new File(mediaDir, of.getName()); ArchiveZip.copyInto(of, dst); own.put(md5 + "_thumb", dst); th = dst; break; } }
+                    if (th == null) for (Map<String, File> om : others) {
+                        File of = om.get(md5 + "_thumb");
+                        if (of != null && of.isFile()) {
+                            promoteMediaToShared(of, mediaDir, "thumb", true);
+                            File dst = new File(mediaDir, of.getName());
+                            if (dst.isFile()) { own.put(md5 + "_thumb", dst); th = dst; break; }
+                        }
+                    }
                     if (th != null) s.put("thumb", "media/" + th.getName());
                 } else if (!"deleted".equals(s.optString("status"))) {
                     s.remove("file"); s.remove("thumb"); s.put("status", "missing");
@@ -1223,12 +1335,10 @@ final class SyncEngine {
                     if (cur == null) {
                         for (Map<String, File> om : others) {
                             File of = om.get(md5);
-                            if (of != null) {
+                            if (of != null && of.isFile()) {
+                                promoteMediaToShared(of, mediaDir, ArchiveZip.sidecarValue(of), true);
                                 File dst = new File(mediaDir, of.getName());
-                                ArchiveZip.copyInto(of, dst);
-                                String oq = ArchiveZip.sidecarValue(of);
-                                if (oq != null) ArchiveZip.writeSidecar(dst, oq);
-                                own.put(md5, dst); cur = dst; break;
+                                if (dst.isFile()) { own.put(md5, dst); cur = dst; break; }
                             }
                         }
                     }
@@ -1315,75 +1425,386 @@ final class SyncEngine {
         if (added > 0) log("交叉同步: 从其他账号补充 " + added + " 条消息");
     }
 
-    static int reverseFillQQ(Context ctx, Map<String, JSONObject> groupMap, String uin, File mediaDir) throws Exception {
-        StringBuilder sb = new StringBuilder();
-        sb.append("#!/system/bin/sh\n");
-        sb.append("M=/data/media/0/Android/data/com.tencent.mobileqq/Tencent/MobileQQ/chatpic\n");
-        sb.append("[ -d \"$M\" ] || exit 0\n");
-        sb.append("U=$(stat -c %u:%g \"$M\" 2>/dev/null)\n");
-        sb.append("add() { dest=\"$M/$1\"; src=\"$2\"; [ -s \"$dest\" ] && return; mkdir -p \"$(dirname \"$dest\")\"; cp -f \"$src\" \"$dest.tmp\" 2>/dev/null && mv -f \"$dest.tmp\" \"$dest\" && { [ -n \"$U\" ] && chown $U \"$dest\" 2>/dev/null; chmod 660 \"$dest\" 2>/dev/null; [ -n \"$3\" ] && touch -d @$3 \"$dest\" 2>/dev/null; echo ADD; } }\n");
-        int count = 0;
-        for (JSONObject g : groupMap.values()) {
-            JSONArray msgs = g.optJSONArray("messages");
-            if (msgs == null) continue;
-            for (int i = 0; i < msgs.length(); i++) count += reverseSegs(sb, msgs.getJSONObject(i).optJSONArray("segments"), msgs.getJSONObject(i).optLong("ts", 0), mediaDir);
-        }
-        sb.append("echo RF_DONE\n");
-        if (count == 0) return 0;
-        File script = new File(ctx.getFilesDir(), "scripts/reverse_cache.sh");
-        writeText(script, sb.toString());
-        String out = runRoot(script.getAbsolutePath(), ctx.getFilesDir());
-        int n = 0; for (String ln : out.split("\n")) if ("ADD".equals(ln.trim())) n++;
-        return n;
+    static final class ReverseItem {
+        String md5;
+        File file;
+        String quality;
+        long ts;
     }
-    static int reverseSegs(StringBuilder sb, JSONArray segs, long ts, File mediaDir) throws Exception {
-        if (segs == null) return 0;
-        int n = 0;
+
+    private static String cacheRel(String folder, String md5Case) {
+        String fn = CacheName.cacheName(folder, md5Case);
+        String sub = fn.length() >= 3 ? fn.substring(fn.length() - 3) : fn;
+        return folder + "/" + sub + "/" + fn;
+    }
+
+    private static void collectReverseItems(Context ctx, String uin, JSONArray segs, long ts, Map<String, ReverseItem> out) throws Exception {
+        if (segs == null) return;
         for (int i = 0; i < segs.length(); i++) {
-            JSONObject s = segs.getJSONObject(i);
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
             String k = s.optString("k");
             if ("image".equals(k) && "ok".equals(s.optString("status"))) {
                 String md5 = s.optString("md5", ""); String file = s.optString("file", "");
                 if (!md5.isEmpty() && !file.isEmpty()) {
-                    File src = new File(mediaDir, file.substring(file.lastIndexOf('/') + 1));
-                    if (src.exists()) {
-                        String quality = s.optString("quality", "");
-                        String folder = "thumb".equals(quality) ? "chatthumb" : "img".equals(quality) ? "chatimg" : "chatraw";
-                        String fn = CacheName.cacheName(folder, md5.toUpperCase());
-                        String sub = fn.length() >= 3 ? fn.substring(fn.length() - 3) : fn;
-                        sb.append("add ").append(shEscape(folder + "/" + sub + "/" + fn)).append(" ").append(shEscape(src.getAbsolutePath())).append(" ").append(ts > 0 ? String.valueOf(ts) : "''").append("\n");
-                        n++;
+                    File src = resolveMediaFile(ctx, uin, file);
+                    if (src != null && src.isFile() && src.length() > 0) {
+                        String q = s.optString("quality", "");
+                        if (q.isEmpty()) { String sc = ArchiveZip.sidecarValue(src); if (sc != null) q = sc; }
+                        if (q.isEmpty()) q = "img";
+                        String lowMd5 = md5.toLowerCase(Locale.US);
+                        ReverseItem cur = out.get(lowMd5);
+                        if (cur == null || ArchiveZip.qualityRank(q) > ArchiveZip.qualityRank(cur.quality)
+                                || (ArchiveZip.qualityRank(q) == ArchiveZip.qualityRank(cur.quality) && src.length() > cur.file.length())) {
+                            ReverseItem ni = new ReverseItem();
+                            ni.md5 = lowMd5; ni.file = src; ni.quality = q; ni.ts = ts;
+                            out.put(lowMd5, ni);
+                        }
                     }
                 }
             } else if ("forward".equals(k)) {
                 JSONArray items = s.optJSONArray("items");
-                if (items != null) for (int j = 0; j < items.length(); j++) { JSONObject it = items.getJSONObject(j); n += reverseSegs(sb, it.optJSONArray("segments"), it.optLong("ts", ts), mediaDir); }
+                if (items != null) for (int j = 0; j < items.length(); j++) {
+                    JSONObject it = items.optJSONObject(j);
+                    if (it != null) collectReverseItems(ctx, uin, it.optJSONArray("segments"), it.optLong("ts", ts), out);
+                }
             }
         }
-        return n;
     }
 
-    /** On-demand action for the "补回 QQ 缓存" button. */
-    static int reverseFillNow(Context ctx) throws Exception {
+    /** Fast single-shot scan of NTQQ nt_data/Pic Ori MD5s (returns empty set if this QQ uses chatpic only). */
+    private static Set<String> scanNtDataOriMd5s(Context ctx) {
+        Set<String> set = new HashSet<>();
+        try {
+            File scripts = new File(ctx.getFilesDir(), "scripts"); scripts.mkdirs();
+            File sh = new File(scripts, "scan_nt_ori.sh");
+            String script = "#!/system/bin/sh\n"
+                    + "M=" + shEscape(QQ_MEDIA) + "\n"
+                    + "[ -d \"$M\" ] || M='/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ'\n"
+                    + "for d in \"$M\"/nt_qq_*/nt_data/Pic/*/Ori \"$M\"/*/nt_data/Pic/*/Ori; do\n"
+                    + "  [ -d \"$d\" ] && ls -1 \"$d\" 2>/dev/null\n"
+                    + "done\n";
+            writeText(sh, script);
+            String out = runRoot(sh.getAbsolutePath(), ctx.getFilesDir());
+            Pattern md5Re = Pattern.compile("([0-9a-fA-F]{32})");
+            for (String ln : out.split("\n")) {
+                Matcher m = md5Re.matcher(ln);
+                if (m.find()) set.add(m.group(1).toLowerCase(Locale.US));
+            }
+        } catch (Exception ignored) {}
+        return set;
+    }
+
+    /** Async "补回 QQ 缓存" task with live progress & full lowercase/uppercase/nt_data dedup check. */
+    static boolean startReverseFillTask(Context ctx) {
+        if (TASK_RUNNING.get()) return false;
+        final Context app = ctx.getApplicationContext();
+        beginTask("reverse", "补回 QQ 缓存", "正在扫描本地归档媒体…");
+        Thread t = new Thread(() -> {
+            try {
+                String summary = reverseFillWithProgress(app, SyncEngine::updateTask);
+                endTask(app, summary, null);
+            } catch (Throwable e) {
+                String err = e.getMessage() == null ? e.toString() : e.getMessage();
+                endTask(app, "", "补回缓存失败: " + err);
+            }
+        }, "qqv-reverse");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    static String reverseFillWithProgress(Context ctx, ProgressCb cb) throws Exception {
         File vault = vault(ctx);
         File[] pdirs = new File(vault, "profiles").listFiles();
-        if (pdirs == null) return 0;
-        int total = 0;
-        for (File pd : pdirs) {
+        Map<String, ReverseItem> items = new LinkedHashMap<>();
+        if (pdirs != null) for (File pd : pdirs) {
             if (!pd.isDirectory()) continue;
+            String uin = pd.getName();
             File[] gfs = new File(pd, "groups").listFiles();
             if (gfs == null) continue;
-            File mediaDir = new File(pd, "media");
-            Map<String, JSONObject> map = new LinkedHashMap<>();
             for (File gf : gfs) {
                 if (!gf.getName().endsWith(".json")) continue;
                 JSONObject g = readJson(gf);
-                if (g != null) map.put(gf.getName(), g);
+                if (g == null) continue;
+                JSONArray msgs = g.optJSONArray("messages");
+                if (msgs == null) continue;
+                for (int i = 0; i < msgs.length(); i++) {
+                    JSONObject m = msgs.optJSONObject(i);
+                    if (m != null) collectReverseItems(ctx, uin, m.optJSONArray("segments"), m.optLong("ts", 0), items);
+                }
             }
-            if (map.isEmpty()) continue;
-            total += reverseFillQQ(ctx, map, pd.getName(), mediaDir);
         }
-        return total;
+        int total = items.size();
+        if (total == 0) {
+            if (cb != null) cb.onProgress("没有可补回的图片", 0, 0, 0);
+            return "没有可补回的归档图片";
+        }
+        if (cb != null) cb.onProgress("正在检查 QQ 原有缓存索引…", 0, total, 0);
+        Set<String> ntOriMd5s = scanNtDataOriMd5s(ctx);
+
+        StringBuilder sb = new StringBuilder(Math.max(8192, total * 220));
+        sb.append("#!/system/bin/sh\n");
+        sb.append("M='/data/media/0/Android/data/com.tencent.mobileqq/Tencent/MobileQQ/chatpic'\n");
+        sb.append("[ -d \"$M\" ] || M='/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ/chatpic'\n");
+        sb.append("[ -d \"$M\" ] || { echo 'NO_CHATPIC'; exit 0; }\n");
+        sb.append("U=$(stat -c %u:%g \"$M\" 2>/dev/null)\n");
+        sb.append("DONE=0; ADD=0; SKIP=0; BYTES=0\n");
+        sb.append("add_one() {\n");
+        sb.append("  q=\"$1\"; dest=\"$2\"; src=\"$3\"; ts=\"$4\"; rL=\"$5\"; rU=\"$6\"; iL=\"$7\"; iU=\"$8\"; tL=\"$9\"; shift 9; tU=\"$1\"\n");
+        sb.append("  DONE=$((DONE + 1))\n");
+        sb.append("  exists=0\n");
+        sb.append("  case \"$q\" in\n");
+        sb.append("    raw) [ -s \"$M/$rL\" ] || [ -s \"$M/$rU\" ] && exists=1 ;;\n");
+        sb.append("    img) [ -s \"$M/$rL\" ] || [ -s \"$M/$rU\" ] || [ -s \"$M/$iL\" ] || [ -s \"$M/$iU\" ] && exists=1 ;;\n");
+        sb.append("    *)   [ -s \"$M/$rL\" ] || [ -s \"$M/$rU\" ] || [ -s \"$M/$iL\" ] || [ -s \"$M/$iU\" ] || [ -s \"$M/$tL\" ] || [ -s \"$M/$tU\" ] && exists=1 ;;\n");
+        sb.append("  esac\n");
+        sb.append("  if [ \"$exists\" = \"1\" ]; then\n");
+        sb.append("    SKIP=$((SKIP + 1))\n");
+        sb.append("  else\n");
+        sb.append("    full=\"$M/$dest\"\n");
+        sb.append("    mkdir -p \"$(dirname \"$full\")\"\n");
+        sb.append("    if cp -f -- \"$src\" \"$full.tmp\" 2>/dev/null && mv -f -- \"$full.tmp\" \"$full\"; then\n");
+        sb.append("      [ -n \"$U\" ] && chown $U \"$full\" 2>/dev/null\n");
+        sb.append("      chmod 660 \"$full\" 2>/dev/null\n");
+        sb.append("      [ -n \"$ts\" ] && touch -d @$ts \"$full\" 2>/dev/null\n");
+        sb.append("      sz=$(stat -c %s \"$full\" 2>/dev/null || echo 0)\n");
+        sb.append("      ADD=$((ADD + 1)); BYTES=$((BYTES + sz))\n");
+        sb.append("    fi\n");
+        sb.append("  fi\n");
+        sb.append("  if [ $((DONE % 20)) -eq 0 ]; then printf 'P|%d|%d|%d|%d\\n' \"$DONE\" \"$ADD\" \"$SKIP\" \"$BYTES\"; fi\n");
+        sb.append("}\n");
+
+        int preSkipped = 0;
+        int queued = 0;
+        for (ReverseItem it : items.values()) {
+            if (ntOriMd5s.contains(it.md5)) { preSkipped++; continue; }
+            String up = it.md5.toUpperCase(Locale.US);
+            String low = it.md5;
+            String q = "thumb".equals(it.quality) ? "thumb" : ("raw".equals(it.quality) ? "raw" : "img");
+            String folder = "thumb".equals(q) ? "chatthumb" : ("raw".equals(q) ? "chatraw" : "chatimg");
+            String rL = cacheRel("chatraw", low), rU = cacheRel("chatraw", up);
+            String iL = cacheRel("chatimg", low), iU = cacheRel("chatimg", up);
+            String tL = cacheRel("chatthumb", low), tU = cacheRel("chatthumb", up);
+            String dest = cacheRel(folder, up);
+            sb.append("add_one ").append(q).append(' ')
+              .append(shEscape(dest)).append(' ')
+              .append(shEscape(it.file.getAbsolutePath())).append(' ')
+              .append(it.ts > 0 ? String.valueOf(it.ts) : "''").append(' ')
+              .append(shEscape(rL)).append(' ').append(shEscape(rU)).append(' ')
+              .append(shEscape(iL)).append(' ').append(shEscape(iU)).append(' ')
+              .append(shEscape(tL)).append(' ').append(shEscape(tU)).append('\n');
+            queued++;
+        }
+        sb.append("printf 'RF_DONE|%d|%d|%d|%d\\n' \"$DONE\" \"$ADD\" \"$SKIP\" \"$BYTES\"\n");
+
+        if (queued == 0) {
+            if (cb != null) cb.onProgress("QQ 缓存已完整，无需补回", total, total, 0);
+            return "QQ 已有全部 " + preSkipped + " 张原图，无需补回";
+        }
+
+        File scripts = new File(ctx.getFilesDir(), "scripts"); scripts.mkdirs();
+        File script = new File(scripts, "reverse_cache.sh");
+        writeText(script, sb.toString());
+        if (cb != null) cb.onProgress("正在检查并补回缺失缓存…", preSkipped, total, 0);
+
+        int added = 0, skipped = preSkipped;
+        long bytes = 0;
+        boolean noChatpic = false;
+        java.lang.Process p = startRootCmd("sh " + shEscape(script.getAbsolutePath()));
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8), 16384)) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if ("NO_CHATPIC".equals(line.trim())) { noChatpic = true; continue; }
+                if (line.startsWith("P|") || line.startsWith("RF_DONE|")) {
+                    String[] parts = line.split("\\|");
+                    if (parts.length >= 5) {
+                        int d = 0;
+                        try { d = Integer.parseInt(parts[1]); } catch (Exception ignored) {}
+                        try { added = Integer.parseInt(parts[2]); } catch (Exception ignored) {}
+                        try { skipped = preSkipped + Integer.parseInt(parts[3]); } catch (Exception ignored) {}
+                        try { bytes = Long.parseLong(parts[4]); } catch (Exception ignored) {}
+                        if (cb != null) cb.onProgress("正在补回缺失缓存（新增 " + added + " · 跳过已有 " + skipped + "）", preSkipped + d, total, bytes);
+                    }
+                }
+            }
+        } finally {
+            try { p.destroy(); } catch (Exception ignored) {}
+        }
+        p.waitFor();
+        if (noChatpic) throw new RuntimeException("找不到 QQ 的 chatpic 目录");
+        return "补回完成：新增 " + added + " 个缺失缓存（跳过 QQ 已有 " + skipped + " 个）" + (bytes > 0 ? "，写入 " + fmtSize(bytes) : "");
+    }
+
+    /** Async precision cleanup for duplicate uppercase reverse-filled QQ chatpic files (preserves all restored unique images!). */
+    static boolean startDedupQqCacheTask(Context ctx) {
+        if (TASK_RUNNING.get()) return false;
+        final Context app = ctx.getApplicationContext();
+        beginTask("dedup_qq", "精准清理 QQ 重复反补缓存", "正在收集归档图片指纹…");
+        Thread t = new Thread(() -> {
+            try {
+                String summary = dedupQqCacheWithProgress(app, SyncEngine::updateTask);
+                endTask(app, summary, null);
+            } catch (Throwable e) {
+                String err = e.getMessage() == null ? e.toString() : e.getMessage();
+                endTask(app, "", "清理重复反补缓存失败: " + err);
+            }
+        }, "qqv-dedup-qq");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    private static void collectAllImageMd5s(JSONArray segs, Set<String> out) {
+        if (segs == null) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
+            String k = s.optString("k");
+            if ("image".equals(k)) {
+                String m = s.optString("md5", "");
+                if (m.length() == 32) out.add(m.toLowerCase(Locale.US));
+            } else if ("forward".equals(k)) {
+                JSONArray items = s.optJSONArray("items");
+                if (items != null) for (int j = 0; j < items.length(); j++) {
+                    JSONObject it = items.optJSONObject(j);
+                    if (it != null) collectAllImageMd5s(it.optJSONArray("segments"), out);
+                }
+                JSONArray inf = s.optJSONArray("inferred");
+                if (inf != null) for (int j = 0; j < inf.length(); j++) {
+                    JSONObject in = inf.optJSONObject(j);
+                    if (in != null) {
+                        String m = in.optString("md5", "");
+                        if (m.length() == 32) out.add(m.toLowerCase(Locale.US));
+                    }
+                }
+            }
+        }
+    }
+
+    private static void collectDirMd5s(File dir, Set<String> out) {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (!f.isFile()) continue;
+            String n = f.getName();
+            if (n.endsWith(".q") || n.endsWith(".tmp")) continue;
+            int dot = n.indexOf('.');
+            String base = dot > 0 ? n.substring(0, dot) : n;
+            if (base.length() == 32 && base.matches("[0-9a-fA-F]{32}")) out.add(base.toLowerCase(Locale.US));
+        }
+    }
+
+    static String dedupQqCacheWithProgress(Context ctx, ProgressCb cb) throws Exception {
+        File vault = vault(ctx);
+        Set<String> md5s = new LinkedHashSet<>();
+        collectDirMd5s(sharedMediaDir(ctx), md5s);
+        File[] pdirs = new File(vault, "profiles").listFiles();
+        if (pdirs != null) for (File pd : pdirs) {
+            if (!pd.isDirectory()) continue;
+            collectDirMd5s(new File(pd, "media"), md5s);
+            File[] gfs = new File(pd, "groups").listFiles();
+            if (gfs != null) for (File gf : gfs) {
+                if (!gf.getName().endsWith(".json")) continue;
+                JSONObject g = readJson(gf);
+                if (g == null) continue;
+                JSONArray msgs = g.optJSONArray("messages");
+                if (msgs != null) for (int i = 0; i < msgs.length(); i++) {
+                    JSONObject m = msgs.optJSONObject(i);
+                    if (m != null) collectAllImageMd5s(m.optJSONArray("segments"), md5s);
+                }
+            }
+        }
+        int total = md5s.size();
+        if (total == 0) {
+            if (cb != null) cb.onProgress("归档中无图片记录", 0, 0, 0);
+            return "归档中暂无图片指纹可核对";
+        }
+        if (cb != null) cb.onProgress("正在扫描 QQ 原图目录…", 0, total, 0);
+        Set<String> ntOriMd5s = scanNtDataOriMd5s(ctx);
+
+        StringBuilder sb = new StringBuilder(Math.max(8192, total * 200));
+        sb.append("#!/system/bin/sh\n");
+        sb.append("M='/data/media/0/Android/data/com.tencent.mobileqq/Tencent/MobileQQ/chatpic'\n");
+        sb.append("[ -d \"$M\" ] || M='/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ/chatpic'\n");
+        sb.append("[ -d \"$M\" ] || { echo 'NO_CHATPIC'; exit 0; }\n");
+        sb.append("DONE=0; REM=0; FREED=0\n");
+        sb.append("rm_one() {\n");
+        sb.append("  p=\"$M/$1\"\n");
+        sb.append("  if [ -f \"$p\" ]; then\n");
+        sb.append("    sz=$(stat -c %s \"$p\" 2>/dev/null || echo 0)\n");
+        sb.append("    if rm -f -- \"$p\" 2>/dev/null; then REM=$((REM + 1)); FREED=$((FREED + sz)); fi\n");
+        sb.append("  fi\n");
+        sb.append("}\n");
+        sb.append("dedup_one() {\n");
+        sb.append("  ori=\"$1\"; rL=\"$2\"; rU=\"$3\"; iL=\"$4\"; iU=\"$5\"; tL=\"$6\"; tU=\"$7\"\n");
+        sb.append("  DONE=$((DONE + 1))\n");
+        sb.append("  if [ \"$ori\" = \"1\" ]; then\n");
+        sb.append("    rm_one \"$rU\"; rm_one \"$iU\"; rm_one \"$tU\"\n");
+        sb.append("  else\n");
+        sb.append("    [ -s \"$M/$rL\" ] && [ -f \"$M/$rU\" ] && rm_one \"$rU\"\n");
+        sb.append("    [ -s \"$M/$iL\" ] && [ -f \"$M/$iU\" ] && rm_one \"$iU\"\n");
+        sb.append("    [ -s \"$M/$tL\" ] && [ -f \"$M/$tU\" ] && rm_one \"$tU\"\n");
+        sb.append("    if [ -s \"$M/$rU\" ] && [ -s \"$M/$iL\" ]; then\n");
+        sb.append("      s1=$(stat -c %s \"$M/$rU\" 2>/dev/null || echo 0)\n");
+        sb.append("      s2=$(stat -c %s \"$M/$iL\" 2>/dev/null || echo 0)\n");
+        sb.append("      [ \"$s1\" -le \"$s2\" ] && rm_one \"$rU\"\n");
+        sb.append("    fi\n");
+        sb.append("    if [ -s \"$M/$rU\" ] && [ -s \"$M/$iU\" ]; then\n");
+        sb.append("      s1=$(stat -c %s \"$M/$rU\" 2>/dev/null || echo 0)\n");
+        sb.append("      s2=$(stat -c %s \"$M/$iU\" 2>/dev/null || echo 0)\n");
+        sb.append("      if [ \"$s1\" -le \"$s2\" ]; then rm_one \"$rU\"; else rm_one \"$iU\"; fi\n");
+        sb.append("    fi\n");
+        sb.append("    if [ -s \"$M/$rL\" ] || [ -s \"$M/$rU\" ]; then\n");
+        sb.append("      [ -f \"$M/$iU\" ] && rm_one \"$iU\"\n");
+        sb.append("    fi\n");
+        sb.append("    if [ -s \"$M/$rL\" ] || [ -s \"$M/$rU\" ] || [ -s \"$M/$iL\" ] || [ -s \"$M/$iU\" ]; then\n");
+        sb.append("      [ -f \"$M/$tU\" ] && rm_one \"$tU\"\n");
+        sb.append("    fi\n");
+        sb.append("  fi\n");
+        sb.append("  if [ $((DONE % 32)) -eq 0 ]; then printf 'P|%d|%d|%d\\n' \"$DONE\" \"$REM\" \"$FREED\"; fi\n");
+        sb.append("}\n");
+
+        for (String low : md5s) {
+            String up = low.toUpperCase(Locale.US);
+            String ori = ntOriMd5s.contains(low) ? "1" : "0";
+            sb.append("dedup_one ").append(ori).append(' ')
+              .append(shEscape(cacheRel("chatraw", low))).append(' ').append(shEscape(cacheRel("chatraw", up))).append(' ')
+              .append(shEscape(cacheRel("chatimg", low))).append(' ').append(shEscape(cacheRel("chatimg", up))).append(' ')
+              .append(shEscape(cacheRel("chatthumb", low))).append(' ').append(shEscape(cacheRel("chatthumb", up))).append('\n');
+        }
+        sb.append("printf 'DEDUP_DONE|%d|%d|%d\\n' \"$DONE\" \"$REM\" \"$FREED\"\n");
+
+        File scripts = new File(ctx.getFilesDir(), "scripts"); scripts.mkdirs();
+        File script = new File(scripts, "dedup_qq_cache.sh");
+        writeText(script, sb.toString());
+        if (cb != null) cb.onProgress("正在核对并清理 QQ 重复反补缓存…", 0, total, 0);
+
+        int removed = 0;
+        long freed = 0;
+        boolean noChatpic = false;
+        java.lang.Process p = startRootCmd("sh " + shEscape(script.getAbsolutePath()));
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8), 16384)) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if ("NO_CHATPIC".equals(line.trim())) { noChatpic = true; continue; }
+                if (line.startsWith("P|") || line.startsWith("DEDUP_DONE|")) {
+                    String[] parts = line.split("\\|");
+                    if (parts.length >= 4) {
+                        int d = 0;
+                        try { d = Integer.parseInt(parts[1]); } catch (Exception ignored) {}
+                        try { removed = Integer.parseInt(parts[2]); } catch (Exception ignored) {}
+                        try { freed = Long.parseLong(parts[3]); } catch (Exception ignored) {}
+                        if (cb != null) cb.onProgress("正在清理重复反补缓存（已删 " + removed + " 个）", d, total, freed);
+                    }
+                }
+            }
+        } finally {
+            try { p.destroy(); } catch (Exception ignored) {}
+        }
+        p.waitFor();
+        if (noChatpic) throw new RuntimeException("找不到 QQ 的 chatpic 目录");
+        if (removed == 0) return "未发现重复的反补缓存文件";
+        return "精准清理完成：删除 " + removed + " 个重复反补缓存，为 QQ 释放 " + fmtSize(freed);
     }
 
     /** Run cross-account filling over every archived group (used after importing an archive). */
@@ -1394,6 +1815,7 @@ final class SyncEngine {
         JSONArray iga = settings.optJSONArray("ignoredMedia");
         if (iga != null) for (int i = 0; i < iga.length(); i++) ignored.add(iga.optString(i));
         File vault = vault(ctx);
+        File mediaDir = sharedMediaDir(ctx); mediaDir.mkdirs();
         File[] pdirs = new File(vault, "profiles").listFiles();
         if (pdirs == null) return 0;
         int n = 0;
@@ -1402,7 +1824,6 @@ final class SyncEngine {
             String uin = pd.getName();
             File[] gfs = new File(pd, "groups").listFiles();
             if (gfs == null) continue;
-            File mediaDir = new File(pd, "media");
             File idxF = new File(pd, "index.json");
             JSONObject idx = readJson(idxF);
             boolean idxChanged = false;
@@ -1630,29 +2051,278 @@ final class SyncEngine {
         return "jpg";
     }
 
-    static int removeAllInferred(Context ctx) throws Exception {
+    /** Detect QQ UINs currently present on this device (files/uid via root + settings.selectedGroups). */
+    private static Set<String> detectLocalUins(Context ctx) {
+        Set<String> local = new HashSet<>();
+        try {
+            JSONObject st = readJson(settingsFile(ctx));
+            JSONObject sg = st == null ? null : st.optJSONObject("selectedGroups");
+            if (sg != null) {
+                Iterator<String> it = sg.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if (k != null && !k.isEmpty()) local.add(k);
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            File scripts = new File(ctx.getFilesDir(), "scripts"); scripts.mkdirs();
+            File sh = new File(scripts, "probe_local_uins.sh");
+            writeText(sh, "#!/system/bin/sh\n[ -d " + shEscape(QQ_UID) + " ] && ls -1A " + shEscape(QQ_UID) + " 2>/dev/null\n");
+            String out = runRoot(sh.getAbsolutePath(), ctx.getFilesDir());
+            for (String ln : out.split("\n")) {
+                int i = ln.indexOf("###");
+                if (i > 0) {
+                    String u = ln.substring(0, i).trim();
+                    if (u.matches("[0-9]{5,12}")) local.add(u);
+                }
+            }
+        } catch (Exception ignored) {}
+        return local;
+    }
+
+    /** Async vault cleanup: strip old inferred images, merge & remove duplicate non-local groups, consolidate shared media pool, and remove orphans. */
+    static boolean startCleanupTask(Context ctx) {
+        if (TASK_RUNNING.get()) return false;
+        final Context app = ctx.getApplicationContext();
+        beginTask("cleanup", "清理重复归档与残留文件", "正在识别本机账号与归档结构…");
+        Thread t = new Thread(() -> {
+            try {
+                String summary = cleanupVaultWithProgress(app, SyncEngine::updateTask);
+                endTask(app, summary, null);
+            } catch (Throwable e) {
+                String err = e.getMessage() == null ? e.toString() : e.getMessage();
+                endTask(app, "", "清理失败: " + err);
+            }
+        }, "qqv-cleanup");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    static String cleanupVaultWithProgress(Context ctx, ProgressCb cb) throws Exception {
         File vault = vault(ctx);
-        File[] pdirs = new File(vault, "profiles").listFiles();
-        if (pdirs == null) return 0;
-        int removedEntries = 0;
+        File sharedDir = sharedMediaDir(ctx); sharedDir.mkdirs();
+        File[] rawPdirs = new File(vault, "profiles").listFiles();
+        List<File> pdirs = new ArrayList<>();
+        if (rawPdirs != null) for (File d : rawPdirs) if (d.isDirectory()) pdirs.add(d);
+        if (pdirs.isEmpty()) return "暂无可清理的归档数据";
+
+        if (cb != null) cb.onProgress("正在检测本机 QQ 账号优先级…", 0, 0, 0);
+        Set<String> localUins = detectLocalUins(ctx);
+        JSONObject profilesJson = readJson(profilesFile(ctx));
+        String activeUin = profilesJson == null ? "" : profilesJson.optString("active", "");
+
+        // Precompute message counts & syncedAt per profile for deterministic priority sorting:
+        // 1. Local phone QQ accounts first; 2. Active account; 3. More archived messages; 4. Newer syncedAt.
+        Map<String, Integer> profMsgCounts = new HashMap<>();
+        Map<String, Long> profSyncedAt = new HashMap<>();
         for (File pd : pdirs) {
-            if (!pd.isDirectory()) continue;
+            String uin = pd.getName();
+            JSONObject idx = readJson(new File(pd, "index.json"));
+            int mc = 0;
+            if (idx != null) {
+                profSyncedAt.put(uin, idx.optLong("syncedAt", 0));
+                JSONArray gs = idx.optJSONArray("groups");
+                if (gs != null) for (int i = 0; i < gs.length(); i++) mc += gs.optJSONObject(i) == null ? 0 : gs.optJSONObject(i).optInt("messageCount", 0);
+            }
+            profMsgCounts.put(uin, mc);
+        }
+        Collections.sort(pdirs, (a, b) -> {
+            String ua = a.getName(), ub = b.getName();
+            boolean la = localUins.contains(ua), lb = localUins.contains(ub);
+            if (la != lb) return la ? -1 : 1;
+            boolean aa = ua.equals(activeUin), ab = ub.equals(activeUin);
+            if (aa != ab) return aa ? -1 : 1;
+            int ma = profMsgCounts.getOrDefault(ua, 0), mb = profMsgCounts.getOrDefault(ub, 0);
+            if (ma != mb) return Integer.compare(mb, ma);
+            return Long.compare(profSyncedAt.getOrDefault(ub, 0L), profSyncedAt.getOrDefault(ua, 0L));
+        });
+
+        int removedInferred = 0;
+        int mergedDupGroups = 0;
+        int removedDupProfiles = 0;
+        int dedupMediaFiles = 0;
+        int orphanFiles = 0;
+        long freedBytes = 0;
+
+        // Phase 1: strip legacy inferred arrays across all profiles
+        if (cb != null) cb.onProgress("正在清理旧推断图标记…", 0, pdirs.size(), 0);
+        for (int pi = 0; pi < pdirs.size(); pi++) {
+            File pd = pdirs.get(pi);
             File[] gfs = new File(pd, "groups").listFiles();
-            if (gfs == null) continue;
-            Set<String> removedFiles = new HashSet<>();
-            final int[] entries = new int[]{0};
-            for (File gf : gfs) {
+            if (gfs != null) for (File gf : gfs) {
                 if (!gf.getName().endsWith(".json")) continue;
                 JSONObject g = readJson(gf);
                 if (g == null) continue;
                 JSONArray msgs = g.optJSONArray("messages");
+                Set<String> removedFiles = new HashSet<>();
+                final int[] entries = new int[]{0};
                 boolean changed = false;
                 if (msgs != null) for (int i = 0; i < msgs.length(); i++) {
                     if (stripInferredFromSegs(msgs.getJSONObject(i).optJSONArray("segments"), removedFiles, entries)) changed = true;
                 }
                 if (changed) writeText(gf, g.toString());
+                removedInferred += entries[0];
             }
-            Set<String> keep = new HashSet<>();
+            if (cb != null) cb.onProgress("正在清理旧推断图标记…", pi + 1, pdirs.size(), 0);
+        }
+
+        // Phase 2: consolidate & deduplicate all legacy profiles/*/media/ into shared vault/media/ (highest-priority profile first!)
+        List<File> legacyFiles = new ArrayList<>();
+        for (File pd : pdirs) {
+            File[] mfs = new File(pd, "media").listFiles();
+            if (mfs != null) for (File f : mfs) {
+                if (f.isFile() && !f.getName().endsWith(".q") && !f.getName().endsWith(".tmp")) legacyFiles.add(f);
+            }
+        }
+        int totalLegacy = legacyFiles.size();
+        if (totalLegacy > 0) {
+            if (cb != null) cb.onProgress("正在去重并合并共享媒体库…", 0, totalLegacy, 0);
+            for (int i = 0; i < totalLegacy; i++) {
+                File f = legacyFiles.get(i);
+                long freed = promoteMediaToShared(f, sharedDir, ArchiveZip.sidecarValue(f), false);
+                if (freed > 0) { dedupMediaFiles++; freedBytes += freed; }
+                if (cb != null && ((i + 1) == totalLegacy || ((i + 1) & 31) == 0)) {
+                    cb.onProgress("正在去重并合并共享媒体库（已省 " + fmtSize(freedBytes) + "）", i + 1, totalLegacy, freedBytes);
+                }
+            }
+            for (File pd : pdirs) {
+                File md = new File(pd, "media");
+                File[] rem = md.listFiles();
+                if (rem != null) for (File f : rem) {
+                    if (f.getName().endsWith(".q") || f.getName().endsWith(".tmp")) f.delete();
+                }
+            }
+        }
+
+        // Phase 3: merge & drop duplicate same-group JSONs belonging to lower-priority non-local imported profiles
+        if (cb != null) cb.onProgress("正在合并重复群聊归档…", 0, pdirs.size(), freedBytes);
+        JSONObject settings = ensureSettings(ctx);
+        Set<String> ignored = new HashSet<>();
+        JSONArray iga = settings.optJSONArray("ignoredMedia");
+        if (iga != null) for (int i = 0; i < iga.length(); i++) ignored.add(iga.optString(i));
+
+        // Map gid -> canonical highest-priority profile dir
+        Map<String, File> canonicalOwner = new LinkedHashMap<>();
+        Set<String> removedProfileUins = new HashSet<>();
+        for (File pd : pdirs) {
+            String uin = pd.getName();
+            File[] gfs = new File(pd, "groups").listFiles();
+            if (gfs == null) continue;
+            List<String> droppedGids = new ArrayList<>();
+            for (File gf : gfs) {
+                if (!gf.getName().endsWith(".json")) continue;
+                JSONObject g = readJson(gf);
+                if (g == null) continue;
+                if ("c2c".equals(g.optString("chatType", "group"))) continue;
+                String gid = g.optString("id", gf.getName().substring(0, gf.getName().length() - 5));
+                File ownerDir = canonicalOwner.get(gid);
+                if (ownerDir == null) {
+                    canonicalOwner.put(gid, pd);
+                    continue;
+                }
+                // Duplicate group found in a lower-priority profile!
+                // If this lower-priority profile is NOT a local QQ account on this phone, merge into ownerDir and drop this duplicate!
+                if (!localUins.contains(uin)) {
+                    String ownerUin = ownerDir.getName();
+                    File ownerGf = new File(ownerDir, "groups/" + gid + ".json");
+                    JSONObject ownerG = readJson(ownerGf);
+                    if (ownerG != null) {
+                        crossSync(ctx, ownerUin, ownerG, sharedDir, ignored);
+                        ownerG.put("messages", sortMessages(ownerG.optJSONArray("messages")));
+                        writeText(ownerGf, ownerG.toString());
+                        // Copy any missing member avatars into owner profile before dropping
+                        File srcAv = new File(pd, "avatars"), dstAv = new File(ownerDir, "avatars");
+                        dstAv.mkdirs();
+                        File[] avs = srcAv.listFiles();
+                        if (avs != null) for (File a : avs) {
+                            if (!a.isFile()) continue;
+                            File da = new File(dstAv, a.getName());
+                            if (!da.exists()) { try { ArchiveZip.copyInto(a, da); } catch (Exception ignored2) {} }
+                        }
+                        // Refresh owner index.json summary for gid
+                        File ownerIdxF = new File(ownerDir, "index.json");
+                        JSONObject ownerIdx = readJson(ownerIdxF);
+                        if (ownerIdx != null) {
+                            JSONArray ogs = ownerIdx.optJSONArray("groups");
+                            if (ogs != null) for (int k = 0; k < ogs.length(); k++) {
+                                JSONObject sum = ogs.optJSONObject(k);
+                                if (sum != null && gid.equals(sum.optString("id"))) {
+                                    JSONArray mm = ownerG.optJSONArray("messages");
+                                    int im = 0; long lts = 0;
+                                    if (mm != null) for (int j = 0; j < mm.length(); j++) {
+                                        JSONObject m = mm.getJSONObject(j);
+                                        lts = Math.max(lts, m.optLong("ts", 0));
+                                        im += countImages(m.optJSONArray("segments"));
+                                    }
+                                    sum.put("messageCount", mm == null ? 0 : mm.length());
+                                    sum.put("images", im);
+                                    sum.put("lastTs", lts);
+                                    JSONArray mems = ownerG.optJSONArray("members");
+                                    sum.put("memberCount", mems == null ? 0 : mems.length());
+                                    break;
+                                }
+                            }
+                            writeText(ownerIdxF, ownerIdx.toString());
+                        }
+                        freedBytes += gf.length();
+                        gf.delete();
+                        droppedGids.add(gid);
+                        mergedDupGroups++;
+                    }
+                }
+            }
+            if (!droppedGids.isEmpty()) {
+                File idxF = new File(pd, "index.json");
+                JSONObject idx = readJson(idxF);
+                JSONArray remainGroups = new JSONArray();
+                if (idx != null && idx.optJSONArray("groups") != null) {
+                    JSONArray oldGs = idx.optJSONArray("groups");
+                    Set<String> dropSet = new HashSet<>(droppedGids);
+                    for (int k = 0; k < oldGs.length(); k++) {
+                        JSONObject s = oldGs.optJSONObject(k);
+                        if (s != null && !dropSet.contains(s.optString("id"))) remainGroups.put(s);
+                    }
+                    idx.put("groups", remainGroups);
+                    writeText(idxF, idx.toString());
+                }
+                // Check if this non-local profile has zero groups left
+                File[] leftGfs = new File(pd, "groups").listFiles();
+                boolean hasAnyGroup = false;
+                if (leftGfs != null) for (File lg : leftGfs) if (lg.isFile() && lg.getName().endsWith(".json")) { hasAnyGroup = true; break; }
+                if (!hasAnyGroup) {
+                    freedBytes += dirBytes(pd);
+                    deleteTree(pd);
+                    removedProfileUins.add(uin);
+                    removedDupProfiles++;
+                }
+            }
+        }
+
+        // Update profiles.json if any empty non-local profile was removed
+        if (!removedProfileUins.isEmpty() && profilesJson != null) {
+            JSONArray oldPa = profilesJson.optJSONArray("profiles");
+            JSONArray newPa = new JSONArray();
+            if (oldPa != null) for (int i = 0; i < oldPa.length(); i++) {
+                JSONObject p = oldPa.optJSONObject(i);
+                if (p != null && !removedProfileUins.contains(p.optString("uin"))) newPa.put(p);
+            }
+            profilesJson.put("profiles", newPa);
+            if (removedProfileUins.contains(profilesJson.optString("active", ""))) {
+                String nextActive = newPa.length() > 0 ? newPa.getJSONObject(0).optString("uin", "") : "";
+                profilesJson.put("active", nextActive);
+            }
+            writeText(profilesFile(ctx), profilesJson.toString());
+        }
+
+        // Phase 4: remove orphan media files not referenced by any remaining group JSON
+        Set<String> keep = new HashSet<>();
+        File[] finalPdirs = new File(vault, "profiles").listFiles();
+        if (finalPdirs != null) for (File pd : finalPdirs) {
+            if (!pd.isDirectory()) continue;
+            File[] gfs = new File(pd, "groups").listFiles();
+            if (gfs == null) continue;
             for (File gf : gfs) {
                 if (!gf.getName().endsWith(".json")) continue;
                 JSONObject g = readJson(gf);
@@ -1660,23 +2330,41 @@ final class SyncEngine {
                 JSONArray msgs = g.optJSONArray("messages");
                 if (msgs != null) for (int i = 0; i < msgs.length(); i++) collectReferencedFiles(msgs.getJSONObject(i).optJSONArray("segments"), keep);
             }
-            File mediaDir = new File(pd, "media");
-            File[] mfs = mediaDir.listFiles();
-            if (mfs != null) for (File f : mfs) {
-                String n = f.getName();
-                if (n.endsWith(".q")) {
-                    String base = n.substring(0, n.length() - 2);
-                    if (!keep.contains(base)) f.delete();
-                    continue;
-                }
-                if (!keep.contains(n)) {
-                    f.delete();
-                    new File(mediaDir, n + ".q").delete();
-                }
-            }
-            removedEntries += entries[0];
         }
-        return removedEntries;
+        List<File> mediaDirsToPrune = new ArrayList<>();
+        mediaDirsToPrune.add(sharedDir);
+        if (finalPdirs != null) for (File pd : finalPdirs) if (pd.isDirectory()) mediaDirsToPrune.add(new File(pd, "media"));
+        List<File> allMedia = new ArrayList<>();
+        for (File md : mediaDirsToPrune) {
+            File[] mfs = md.listFiles();
+            if (mfs != null) for (File f : mfs) if (f.isFile()) allMedia.add(f);
+        }
+        int totalPrune = allMedia.size();
+        if (cb != null) cb.onProgress("正在清理孤儿媒体文件…", 0, totalPrune, freedBytes);
+        for (int i = 0; i < totalPrune; i++) {
+            File f = allMedia.get(i);
+            String n = f.getName();
+            if (n.endsWith(".q")) {
+                String base = n.substring(0, n.length() - 2);
+                if (!keep.contains(base)) f.delete();
+            } else if (!keep.contains(n)) {
+                freedBytes += f.length();
+                f.delete();
+                new File(f.getParentFile(), n + ".q").delete();
+                orphanFiles++;
+            }
+            if (cb != null && ((i + 1) == totalPrune || ((i + 1) & 63) == 0)) {
+                cb.onProgress("正在清理孤儿媒体文件…", i + 1, totalPrune, freedBytes);
+            }
+        }
+
+        List<String> parts = new ArrayList<>();
+        if (dedupMediaFiles > 0) parts.add("去重媒体 " + dedupMediaFiles + " 个");
+        if (mergedDupGroups > 0) parts.add("合并重复群档 " + mergedDupGroups + " 个" + (removedDupProfiles > 0 ? "（移除空账号 " + removedDupProfiles + " 个）" : ""));
+        if (removedInferred > 0) parts.add("旧推断图 " + removedInferred + " 条");
+        if (orphanFiles > 0) parts.add("孤儿文件 " + orphanFiles + " 个");
+        if (parts.isEmpty()) return "归档已经很干净，没有重复或冗余文件";
+        return "清理完成：" + String.join("、", parts) + (freedBytes > 0 ? "，共释放 " + fmtSize(freedBytes) : "");
     }
 
     static boolean stripInferredFromSegs(JSONArray segs, Set<String> removedFiles, int[] entries) throws Exception {
@@ -1840,8 +2528,16 @@ final class SyncEngine {
         out.put("ok", true);
         File vault = vault(ctx);
         JSONArray profArr = new JSONArray();
-        long totalBytes = 0;
-        int totalMedia = 0;
+        long sharedMediaBytes = 0;
+        int sharedMediaCount = 0;
+        File[] smfs = sharedMediaDir(ctx).listFiles();
+        if (smfs != null) for (File f : smfs) {
+            if (!f.isFile()) continue;
+            sharedMediaBytes += f.length();
+            if (!f.getName().endsWith(".q") && !f.getName().endsWith(".tmp")) sharedMediaCount++;
+        }
+        long totalBytes = sharedMediaBytes;
+        int totalMedia = sharedMediaCount;
         File[] pdirs = new File(vault, "profiles").listFiles();
         if (pdirs != null) for (File pd : pdirs) {
             if (!pd.isDirectory()) continue;
@@ -1872,6 +2568,8 @@ final class SyncEngine {
         JSONArray ig = st == null ? null : st.optJSONArray("ignoredMedia");
         out.put("totalBytes", totalBytes);
         out.put("totalMedia", totalMedia);
+        out.put("sharedMediaBytes", sharedMediaBytes);
+        out.put("sharedMediaCount", sharedMediaCount);
         out.put("ignoredCount", ig == null ? 0 : ig.length());
         out.put("profiles", profArr);
         return out;

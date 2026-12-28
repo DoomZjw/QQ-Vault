@@ -128,8 +128,8 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void saveImage(String uin, String file) {
             runOnUiThread(() -> new Thread(() -> {
                 try {
-                    File src = new File(new File(SyncEngine.vault(MainActivity.this), "profiles/" + uin), file);
-                    String msg = MediaSaver.saveImage(MainActivity.this, src, src.getName());
+                    File src = SyncEngine.resolveMediaFile(MainActivity.this, uin, file);
+                    String msg = MediaSaver.saveImage(MainActivity.this, src, src == null ? null : src.getName());
                     runOnUiThread(() -> toast(msg));
                 } catch (Exception e) { runOnUiThread(() -> toast("保存失败: " + e.getMessage())); }
             }, "qqv-save").start());
@@ -139,7 +139,7 @@ public final class MainActivity extends Activity {
             runOnUiThread(() -> new Thread(() -> {
                 try {
                     if ("save".equals(action)) {
-                        File src = (file != null && !file.isEmpty()) ? new File(new File(SyncEngine.vault(MainActivity.this), "profiles/" + uin), file) : SyncEngine.findMediaFile(new File(SyncEngine.vault(MainActivity.this), "profiles/" + uin + "/media"), md5);
+                        File src = (file != null && !file.isEmpty()) ? SyncEngine.resolveMediaFile(MainActivity.this, uin, file) : SyncEngine.findMediaFileAny(MainActivity.this, uin, md5);
                         String msg = MediaSaver.saveImage(MainActivity.this, src, src == null ? null : src.getName());
                         runOnUiThread(() -> toast(msg));
                     } else if ("delete".equals(action) || "purge".equals(action)) {
@@ -164,8 +164,8 @@ public final class MainActivity extends Activity {
                 try {
                     if (uin == null || file == null || uin.isEmpty() || file.isEmpty()) { toast("视频路径无效"); return; }
                     String name = file.startsWith("media/") ? file.substring("media/".length()) : file;
-                    File f = new File(new File(SyncEngine.vault(MainActivity.this), "profiles/" + uin + "/media"), name);
-                    if (!f.isFile()) { toast("找不到已归档的视频文件"); return; }
+                    File f = SyncEngine.resolveMediaFile(MainActivity.this, uin, file);
+                    if (f == null || !f.isFile()) { toast("找不到已归档的视频文件"); return; }
                     Uri uri = Uri.parse("content://" + VaultFileProvider.AUTHORITY + "/media/" + Uri.encode(uin) + "/" + Uri.encode(name));
                     Intent vi = new Intent(Intent.ACTION_VIEW);
                     vi.setDataAndType(uri, "video/mp4");
@@ -315,7 +315,11 @@ public final class MainActivity extends Activity {
                     if (is == null) throw new RuntimeException("无法读取");
                     JSONObject m = ArchiveZip.importFrom(MainActivity.this, is, SyncEngine::updateTask);
                     int mc = m == null ? 0 : m.optInt("messageCount", 0);
-                    SyncEngine.endTask(MainActivity.this, mc > 0 ? ("导入完成（" + mc + " 条消息）") : "导入完成", null);
+                    String mergedInto = m == null ? "" : m.optString("mergedIntoUin", "");
+                    String doneMsg = !mergedInto.isEmpty()
+                            ? ("已合并到现有账号的同群归档（" + mc + " 条消息）")
+                            : (mc > 0 ? ("导入完成（" + mc + " 条消息）") : "导入完成");
+                    SyncEngine.endTask(MainActivity.this, doneMsg, null);
                     runOnUiThread(() -> {
                         if (web != null) web.evaluateJavascript("window.qqvaultReload && window.qqvaultReload()", null);
                     });

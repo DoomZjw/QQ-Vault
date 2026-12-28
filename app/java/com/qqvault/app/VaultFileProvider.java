@@ -22,11 +22,18 @@ public final class VaultFileProvider extends ContentProvider {
         if (segs.size() == 1 && "update.apk".equals(segs.get(0))) {
             return AppUpdater.updateApkFile(getContext());
         }
-        // /media/<uin>/<filename>
+        // /media/<uin>/<filename> (checks shared vault/media first, then legacy profiles/<uin>/media)
         if (segs.size() == 3 && "media".equals(segs.get(0))) {
             String uin = segs.get(1);
             String name = segs.get(2);
             if (!uin.matches("[A-Za-z0-9_-]{1,64}") || name.contains("/") || name.contains("..") || name.indexOf('\0') >= 0) return null;
+            File sharedBase = SyncEngine.sharedMediaDir(getContext());
+            File sharedTarget = new File(sharedBase, name);
+            try {
+                if (sharedTarget.isFile() && sharedTarget.getCanonicalPath().startsWith(sharedBase.getCanonicalPath() + File.separator)) {
+                    return sharedTarget;
+                }
+            } catch (Exception ignored) {}
             File base = new File(SyncEngine.vault(getContext()), "profiles/" + uin + "/media");
             File target = new File(base, name);
             try {

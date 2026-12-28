@@ -2107,10 +2107,11 @@ async function openSettings() {
       <div class="set-row"><div><div>导出独立 HTML 阅读包</div><div class="desc">生成单个离线 .html（含图片、搜索与深色模式），电脑/手机浏览器直接打开</div></div><button class="btn secondary" id="export-html-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
       <div class="set-row"><div><div>导入归档包</div><div class="desc">高画质感知合并，不降级已有原图</div></div><button class="btn secondary" id="import-btn">导入</button></div>
       <div class="set-row"><div><div>永久删除管理</div><div class="desc">当前忽略 ${igCount} 张图片，可随时恢复</div></div><button class="btn secondary" id="ignored-btn">管理</button></div>
-      <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">只补缺失不删改，QQ 是否识别不保证</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
-      <div class="set-row"><div><div>清理旧推断图与孤儿文件</div><div class="desc">清理历史上残留的推断图与未被归档引用的孤儿媒体文件</div></div><button class="btn secondary" id="clean-infer-btn">清除</button></div>
-      <div class="set-row"><div><div>导出调试日志</div><div class="desc">打包环境、同步历史与错误日志为 .zip</div></div><button class="btn secondary" id="debug-export-btn">导出</button></div>
-      <div class="set-row"><div><div>关于群藏</div><div class="desc">项目简介、检查新版本与开源仓库 · v${esc((state.appInfo && state.appInfo.version) || '1.3.2')}</div></div><button class="btn secondary" id="about-btn">查看</button></div>
+      <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">仅补回 QQ 缺失的图片，自动跳过已有缓存，不删改原图</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
+      <div class="set-row"><div><div>清理 QQ 重复反补缓存</div><div class="desc">精准移除旧版反补产生的重复缓存（保留缺失补回图），回收 QQ 多余占用</div></div><button class="btn secondary" id="dedup-qq-btn">精准清理</button></div>
+      <div class="set-row"><div><div>清理重复归档、旧推断图与孤儿文件</div><div class="desc">合并共享媒体库并去重、优先移除非本机账号重复群档、清理旧推断图与孤儿文件</div></div><button class="btn secondary" id="clean-infer-btn">清理</button></div>
+      <div class="set-row"><div><div>导出调试日志</div><div class="desc">打包环境、同步历史与错误日志为 .zip（单日志上限 300 KB，关闭开关即停记）</div></div><button class="btn secondary" id="debug-export-btn">导出</button></div>
+      <div class="set-row"><div><div>关于群藏</div><div class="desc">项目简介、检查新版本与开源仓库 · v${esc((state.appInfo && state.appInfo.version) || '1.3.3')}</div></div><button class="btn secondary" id="about-btn">查看</button></div>
     </div>
     <div class="hint" style="margin-top:8px">账号 ${esc(state.active || '—')} · 群 ${esc(state.gid || '—')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 媒体 ${state.mediaItems.length} 项<br>所有媒体均保存在 App 私有目录，系统相册不可见。</div>
   </div>`;
@@ -2160,30 +2161,48 @@ async function openSettings() {
   });
   $('#about-btn', body).addEventListener('click', openAboutSheet);
   $('#clean-infer-btn', body).addEventListener('click', () => {
-    const warn = `<div class="set-group"><div class="hint" style="white-space:normal;line-height:1.7">删除所有账号里由缓存时间推断补入的嵌套转发图片？<br>会移除推断图片和孤儿文件，正常聊天图片不受影响。</div>
-      <button class="menu-btn danger" id="clean-infer-yes">确认删除</button>
+    const warn = `<div class="set-group"><div class="hint" style="white-space:normal;line-height:1.7">执行以下整理与去重操作：<br>1. 将各账号媒体合并到共享媒体库，自动保留最高画质并删除重复副本；<br>2. 合并不同账号的相同群聊记录，优先保留本机 QQ 账号、移除非本机导入的重复群档；<br>3. 清理历史残留的旧推断图与孤儿文件。</div>
+      <button class="menu-btn danger" id="clean-infer-yes">开始清理</button>
       <button class="menu-btn" id="clean-infer-no">取消</button></div>`;
-    $('#sheet-title').textContent = '删除嵌套推断图片';
+    $('#sheet-title').textContent = '清理重复归档与残留文件';
     $('#sheet-body').innerHTML = warn;
     $('#clean-infer-no').addEventListener('click', openSettings);
     $('#clean-infer-yes').addEventListener('click', async () => {
-      const b = $('#clean-infer-yes'); if (b) { b.disabled = true; b.textContent = '清理中…'; }
+      const b = $('#clean-infer-yes'); if (b) { b.disabled = true; b.textContent = '启动中…'; }
       try {
         const r = await apiPost('/api/cleanup-inferred', {});
-        toast(r && r.ok ? `已清除 ${r.removed || 0} 张嵌套推断图片` : ('清除失败: ' + ((r && r.error) || '未知错误')), 3000);
-        if (r && r.ok) { if (window.qqvaultReload) await window.qqvaultReload(); else openSettings(); }
-        else openSettings();
-      } catch (e) { toast('清除失败: ' + (e.message || e)); openSettings(); }
+        if (!r || !r.ok) { toast('清理失败: ' + ((r && r.error) || '未知错误'), 3200); openSettings(); return; }
+        openSettings();
+        if (window.qqvaultWatchTask) window.qqvaultWatchTask();
+      } catch (e) { toast('清理失败: ' + (e.message || e)); openSettings(); }
     });
   });
   $('#reverse-btn', body).addEventListener('click', async () => {
     const b = $('#reverse-btn', body);
-    if (b) { b.disabled = true; b.textContent = '处理中…'; }
+    if (b) { b.disabled = true; b.textContent = '启动中…'; }
     try {
       const r = await apiPost('/api/reverse-cache', {});
-      toast(r && r.ok ? `已补回 ${r.added || 0} 个 QQ 缓存文件` : ('补缓存失败: ' + ((r && r.error) || '未知错误')), 3000);
+      if (!r || !r.ok) { toast('补缓存失败: ' + ((r && r.error) || '未知错误'), 3200); }
+      else if (window.qqvaultWatchTask) { window.qqvaultWatchTask(); }
     } catch (e) { toast('补缓存失败: ' + (e.message || e), 3000); }
     if (b) { b.disabled = false; b.textContent = '补缓存'; }
+  });
+  $('#dedup-qq-btn', body).addEventListener('click', () => {
+    const warn = `<div class="set-group"><div class="hint" style="white-space:normal;line-height:1.7">根据归档图片指纹核对 QQ 缓存目录（chatpic）：<br>• 仅删除旧版反补产生的重复副本（如与 QQ 原有缓存大小写并存或低画质重复项）；<br>• 绝不删除 QQ 原生缓存，也绝不删除唯一存在的缺失补回图。</div>
+      <button class="menu-btn primary" id="dedup-qq-yes">开始精准清理</button>
+      <button class="menu-btn" id="dedup-qq-no">取消</button></div>`;
+    $('#sheet-title').textContent = '清理 QQ 重复反补缓存';
+    $('#sheet-body').innerHTML = warn;
+    $('#dedup-qq-no').addEventListener('click', openSettings);
+    $('#dedup-qq-yes').addEventListener('click', async () => {
+      const b = $('#dedup-qq-yes'); if (b) { b.disabled = true; b.textContent = '启动中…'; }
+      try {
+        const r = await apiPost('/api/dedup-qq-cache', {});
+        if (!r || !r.ok) { toast('清理失败: ' + ((r && r.error) || '未知错误'), 3200); openSettings(); return; }
+        openSettings();
+        if (window.qqvaultWatchTask) window.qqvaultWatchTask();
+      } catch (e) { toast('清理失败: ' + (e.message || e)); openSettings(); }
+    });
   });
 }
 
@@ -2195,7 +2214,7 @@ function openExternalUrl(url) {
 
 function openAboutSheet() {
   const info = state.appInfo || {};
-  const ver = info.version || '1.3.2';
+  const ver = info.version || '1.3.3';
   const u = state.updateInfo;
   const dl = state.updateDlStatus;
   let updHtml = '';
@@ -2426,8 +2445,11 @@ window.qqvaultWatchTask = async function () {
         await new Promise((r) => setTimeout(r, 220));
       }
       hideTaskModal();
-      if (st.error) toast(st.error, 3800);
-      else if (st.summary) toast(st.summary, 2800);
+      if (st.error) toast(st.error, 4000);
+      else if (st.summary) toast(st.summary, 3600);
+      if (!st.error && (st.kind === 'cleanup' || st.kind === 'import')) {
+        if (window.qqvaultReload) await window.qqvaultReload();
+      }
       return;
     }
     hideTaskModal();

@@ -73,6 +73,29 @@ final class DebugReport {
         File settings = SyncEngine.settingsFile(ctx);
         info.append("settings=").append(settings.isFile() ? redact(new String(SqlCipherDecrypt.readAll(settings), StandardCharsets.UTF_8)) : "").append("\n");
 
+        File sharedMedia = SyncEngine.sharedMediaDir(ctx);
+        if (sharedMedia.isDirectory()) {
+            File[] sm = sharedMedia.listFiles();
+            int smCnt = 0; long smBytes = 0;
+            int rawCnt = 0, imgCnt = 0, thumbCnt = 0, vidCnt = 0;
+            if (sm != null) for (File m : sm) {
+                if (!m.isFile()) continue;
+                String mn = m.getName();
+                if (mn.endsWith(".q") || mn.endsWith(".tmp")) continue;
+                smCnt++; smBytes += m.length();
+                if (mn.endsWith(".mp4") || mn.endsWith(".mov") || mn.endsWith(".webm")) vidCnt++;
+                else {
+                    String q = ArchiveZip.sidecarValue(m);
+                    if ("raw".equals(q)) rawCnt++;
+                    else if ("thumb".equals(q)) thumbCnt++;
+                    else imgCnt++;
+                }
+            }
+            info.append("sharedMedia files=").append(smCnt)
+                .append(" bytes=").append(smBytes).append(" (").append(fmtSize(smBytes)).append(")")
+                .append(" [raw=").append(rawCnt).append(" img=").append(imgCnt).append(" thumb=").append(thumbCnt).append(" vid=").append(vidCnt).append("]\n");
+        }
+
         File[] profiles = new File(vault, "profiles").listFiles();
         if (profiles != null) for (File p : profiles) {
             if (!p.isDirectory()) continue;

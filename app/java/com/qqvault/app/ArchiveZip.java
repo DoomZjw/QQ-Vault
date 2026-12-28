@@ -63,8 +63,8 @@ final class ArchiveZip {
         java.util.List<File> validFiles = new java.util.ArrayList<>();
         for (String rel : files) {
             if (rel == null || rel.isEmpty() || rel.contains("..") || rel.startsWith("/")) continue;
-            File f = new File(prof, rel);
-            if (!f.isFile()) continue;
+            File f = rel.startsWith("media/") ? SyncEngine.resolveMediaFile(ctx, uin, rel) : new File(prof, rel);
+            if (f == null || !f.isFile()) continue;
             validRels.add(rel);
             validFiles.add(f);
         }
@@ -150,6 +150,16 @@ final class ArchiveZip {
         }
     }
 
+    private static File resolveProfMedia(File prof, String rel) {
+        File f = new File(prof, rel);
+        if (f.isFile()) return f;
+        if (rel.startsWith("media/") && prof.getParentFile() != null && prof.getParentFile().getParentFile() != null) {
+            File sf = new File(new File(prof.getParentFile().getParentFile(), "media"), rel.substring("media/".length()));
+            if (sf.isFile()) return sf;
+        }
+        return f;
+    }
+
     private static void collectMediaIndex(JSONArray segs, File prof, JSONArray out, Set<String> seen) throws Exception {
         if (segs == null) return;
         for (int i = 0; i < segs.length(); i++) {
@@ -159,7 +169,7 @@ final class ArchiveZip {
             if (file.startsWith("media/") && seen.add(file)) {
                 String q = s.optString("quality", "");
                 if (q.isEmpty() && "video".equals(k)) q = "video";
-                File mf = new File(prof, file);
+                File mf = resolveProfMedia(prof, file);
                 if (q.isEmpty()) { String sc = sidecarValue(mf); if (sc != null) q = sc; }
                 JSONObject e = new JSONObject();
                 e.put("file", file); e.put("md5", s.optString("md5", "")); e.put("quality", q);
@@ -168,7 +178,7 @@ final class ArchiveZip {
             }
             String thumb = s.optString("thumb", "");
             if (thumb.startsWith("media/") && seen.add(thumb)) {
-                File tf = new File(prof, thumb);
+                File tf = resolveProfMedia(prof, thumb);
                 JSONObject e = new JSONObject();
                 e.put("file", thumb); e.put("md5", s.optString("md5", "") + "_thumb"); e.put("quality", "thumb");
                 e.put("size", tf.isFile() ? tf.length() : 0); e.put("kind", "thumb");
@@ -181,7 +191,7 @@ final class ArchiveZip {
                 JSONObject in = inf.optJSONObject(j); if (in == null) continue;
                 String f = in.optString("file", "");
                 if (f.startsWith("media/") && seen.add(f)) {
-                    File mf = new File(prof, f);
+                    File mf = resolveProfMedia(prof, f);
                     JSONObject e = new JSONObject();
                     e.put("file", f); e.put("md5", in.optString("md5", "")); e.put("quality", "inferred");
                     e.put("size", mf.isFile() ? mf.length() : 0); e.put("kind", "inferred");
@@ -340,8 +350,53 @@ final class ArchiveZip {
         if (gid.isEmpty()) throw new RuntimeException("归档包缺少群号");
 
         File vault = SyncEngine.vault(ctx);
-        File prof = new File(vault, "profiles/" + uin);
-        File mediaDir = new File(prof, "media"); mediaDir.mkdirs();
+        boolean isC2cImport = "c2c".equals(group.optString("chatType", "group"));
+
+        // Smart same-group deduplication: if this is a group chat from another device/account (not already a local synced account here)
+        // and an existing profile on this phone ALREADY owns this group, merge directly into that profile instead of creating a duplicate!
+        String targetUin = uin;
+        boolean mergedIntoExistingProfile = false;
+        if (!isC2cImport) {
+            File ownGroupFile = new File(vault, "profiles/" + uin + "/groups/" + gid + ".json");
+            JSONObject stObj = SyncEngine.readJson(SyncEngine.settingsFile(ctx));
+            JSONObject selObj = stObj == null ? null : stObj.optJSONObject("selectedGroups");
+            boolean isLocalSyncedUin = selObj != null && selObj.has(uin);
+            if (!ownGroupFile.isFile() && !isLocalSyncedUin) {
+                JSONObject profsObj = SyncEngine.readJson(SyncEngine.profilesFile(ctx));
+                String activeUin = profsObj == null ? "" : profsObj.optString("active", "");
+                if (!activeUin.isEmpty() && new File(vault, "profiles/" + activeUin + "/groups/" + gid + ".json").isFile()) {
+                    targetUin = activeUin;
+                    mergedIntoExistingProfile = true;
+                } else {
+                    File[] pdirs = new File(vault, "profiles").listFiles();
+                    if (pdirs != null) {
+                        for (File pd : pdirs) {
+                            if (!pd.isDirectory() || uin.equals(pd.getName())) continue;
+                            if (new File(pd, "groups/" + gid + ".json").isFile()) {
+                                targetUin = pd.getName();
+                                mergedIntoExistingProfile = true;
+                                if (selObj != null && selObj.has(targetUin)) break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (mergedIntoExistingProfile) {
+            manifest.put("mergedIntoUin", targetUin);
+            JSONArray nm = group.optJSONArray("messages");
+            if (nm != null) for (int i = 0; i < nm.length(); i++) {
+                JSONObject m = nm.optJSONObject(i); if (m == null) continue;
+                JSONObject sd = m.optJSONObject("sender");
+                String suin = sd == null ? "" : sd.optString("uin", "");
+                m.put("self", targetUin.equals(suin));
+            }
+        }
+
+        File prof = new File(vault, "profiles/" + targetUin);
+        // Write all imported media directly into the shared vault/media/ pool (zero duplication across accounts!)
+        File mediaDir = SyncEngine.sharedMediaDir(ctx); mediaDir.mkdirs();
+        File legacyMediaDir = new File(prof, "media");
         File avDir = new File(prof, "avatars"); avDir.mkdirs();
         File groupsDir = new File(prof, "groups"); groupsDir.mkdirs();
         File gf = new File(groupsDir, gid + ".json");
@@ -362,13 +417,16 @@ final class ArchiveZip {
         }
         Map<String, String> localQ = new HashMap<>();
         if (old != null) collectQualityFromSegs(old.optJSONArray("messages"), localQ);
-        File[] qfs = mediaDir.listFiles();
-        if (qfs != null) for (File qf : qfs) {
-            if (!qf.isFile() || !qf.getName().endsWith(".q")) continue;
-            try {
-                String qv = new String(SqlCipherDecrypt.readAll(qf), StandardCharsets.UTF_8).trim();
-                if (!qv.isEmpty()) localQ.put(qf.getName().substring(0, qf.getName().length() - 2), qv);
-            } catch (Exception ignored) {}
+        for (File dirToScan : new File[]{mediaDir, legacyMediaDir}) {
+            File[] qfs = dirToScan.listFiles();
+            if (qfs != null) for (File qf : qfs) {
+                if (!qf.isFile() || !qf.getName().endsWith(".q")) continue;
+                try {
+                    String qv = new String(SqlCipherDecrypt.readAll(qf), StandardCharsets.UTF_8).trim();
+                    String bname = qf.getName().substring(0, qf.getName().length() - 2);
+                    if (!qv.isEmpty() && qualityRank(qv) > qualityRank(localQ.get(bname))) localQ.put(bname, qv);
+                } catch (Exception ignored) {}
+            }
         }
         int totalMedia = mediaFiles.size();
         int doneMedia = 0;
@@ -379,24 +437,28 @@ final class ArchiveZip {
             String base = name.substring(name.indexOf('/') + 1);
             if (!name.startsWith("media/")) {
                 File dst = new File(avDir, base);
-                if (!en.getValue().renameTo(dst)) {
-                    try (FileInputStream fi = new FileInputStream(en.getValue()); FileOutputStream fo = new FileOutputStream(dst)) {
-                        byte[] buf = new byte[32768]; int n;
-                        while ((n = fi.read(buf)) > 0) fo.write(buf, 0, n);
+                if (!dst.exists() || !mergedIntoExistingProfile) {
+                    if (!en.getValue().renameTo(dst)) {
+                        copyInto(en.getValue(), dst);
                     }
+                    copiedBytes += dst.length();
                 }
-                copiedBytes += dst.length();
                 doneMedia++;
                 if (cb != null && (doneMedia == totalMedia || (doneMedia & 7) == 0)) {
                     cb.onProgress("正在导入媒体文件…", doneMedia, totalMedia, Math.max(extractedBytes, copiedBytes));
                 }
                 continue;
             }
+            // If legacy per-profile media exists, promote it into shared vault/media/ first so we compare accurately without duplicating
+            File legacyDst = new File(legacyMediaDir, base);
             File dst = new File(mediaDir, base);
+            if (!dst.exists() && legacyDst.isFile()) {
+                SyncEngine.promoteMediaToShared(legacyDst, mediaDir, sidecarValue(legacyDst), true);
+            }
             String inQ = incomingQ.get(base);
             int inRank = qualityRank(inQ);
             if (!dst.exists()) {
-                copyInto(en.getValue(), dst);
+                if (!en.getValue().renameTo(dst)) copyInto(en.getValue(), dst);
                 if (inQ != null && !inQ.isEmpty()) writeSidecar(dst, inQ);
                 if (inQ != null && !inQ.isEmpty()) localQ.put(base, inQ);
                 copiedBytes += dst.length();
@@ -427,13 +489,56 @@ final class ArchiveZip {
             if (nm != null) for (int i = 0; i < nm.length(); i++) { JSONObject m = nm.getJSONObject(i); byKey.put(SyncEngine.msgMergeKey(m, isC2c), m); }
             if (om != null) for (int i = 0; i < om.length(); i++) {
                 JSONObject m = om.getJSONObject(i); String key = SyncEngine.msgMergeKey(m, isC2c);
-                JSONObject src = byKey.containsKey(key) ? byKey.get(key) : m;
-                merged.put(src); added.add(key);
+                JSONObject inc = byKey.get(key);
+                if (inc != null) {
+                    if (mergedIntoExistingProfile) {
+                        // Preserve local message & fill missing media/segments/reactions from incoming
+                        JSONArray cseg = m.optJSONArray("segments");
+                        JSONArray oseg = inc.optJSONArray("segments");
+                        if ((cseg == null || cseg.length() == 0) && oseg != null && oseg.length() > 0) {
+                            m.put("segments", new JSONArray(oseg.toString()));
+                        } else {
+                            Map<String, JSONObject> byMd5 = new HashMap<>();
+                            SyncEngine.collectByMd5(oseg, byMd5);
+                            SyncEngine.fillFromOther(cseg, byMd5);
+                        }
+                        if (!m.has("reactions") && inc.has("reactions")) {
+                            JSONArray rx = inc.optJSONArray("reactions");
+                            if (rx != null && rx.length() > 0) m.put("reactions", new JSONArray(rx.toString()));
+                        }
+                        merged.put(m);
+                    } else {
+                        merged.put(inc);
+                    }
+                } else {
+                    merged.put(m);
+                }
+                added.add(key);
             }
-            if (nm != null) for (int i = 0; i < nm.length(); i++) { JSONObject m = nm.getJSONObject(i); String key = SyncEngine.msgMergeKey(m, isC2c); if (!added.contains(key)) merged.put(m); }
+            if (nm != null) for (int i = 0; i < nm.length(); i++) {
+                JSONObject m = nm.getJSONObject(i);
+                String key = SyncEngine.msgMergeKey(m, isC2c);
+                if (!added.contains(key)) {
+                    if (mergedIntoExistingProfile) m.put("cross", true);
+                    merged.put(m);
+                }
+            }
+            // Merge member lists (union)
+            JSONArray omem = old.optJSONArray("members"), nmem = group.optJSONArray("members");
+            if (omem != null && omem.length() > 0) {
+                if (nmem == null || nmem.length() == 0) {
+                    group.put("members", omem);
+                } else {
+                    Set<String> have = new HashSet<>();
+                    JSONArray unionM = new JSONArray();
+                    for (int i = 0; i < omem.length(); i++) { JSONObject mm = omem.getJSONObject(i); unionM.put(mm); have.add(mm.optString("uin", "")); }
+                    for (int i = 0; i < nmem.length(); i++) { JSONObject mm = nmem.getJSONObject(i); String mu = mm.optString("uin", ""); if (!mu.isEmpty() && have.add(mu)) unionM.put(mm); }
+                    group.put("members", unionM);
+                }
+            }
             group.put("messages", SyncEngine.sortMessages(merged));
-            if (group.optString("name", "").isEmpty()) group.put("name", old.optString("name", gid));
-            if (group.optJSONArray("members") == null || group.optJSONArray("members").length() == 0) group.put("members", old.optJSONArray("members"));
+            if (mergedIntoExistingProfile && !old.optString("name", "").isEmpty()) group.put("name", old.optString("name", gid));
+            else if (group.optString("name", "").isEmpty()) group.put("name", old.optString("name", gid));
         }
         Map<String, String> bestQ = new HashMap<>(localQ);
         for (Map.Entry<String, String> e : incomingQ.entrySet()) {
@@ -449,7 +554,7 @@ final class ArchiveZip {
         // index
         File idxF = new File(prof, "index.json");
         JSONObject index = SyncEngine.readJson(idxF);
-        if (index == null) { index = new JSONObject(); index.put("schema", 1); index.put("uin", uin); index.put("uid", profile.optString("uid", "")); index.put("nickname", profile.optString("nickname", "")); index.put("avatar", "avatars/" + uin + ".jpg"); JSONArray gl = new JSONArray(); index.put("groups", gl); }
+        if (index == null) { index = new JSONObject(); index.put("schema", 1); index.put("uin", targetUin); index.put("uid", profile.optString("uid", "")); index.put("nickname", profile.optString("nickname", "")); index.put("avatar", "avatars/" + targetUin + ".jpg"); JSONArray gl = new JSONArray(); index.put("groups", gl); }
         JSONArray groups = index.optJSONArray("groups"); if (groups == null) { groups = new JSONArray(); index.put("groups", groups); }
         JSONObject sum = new JSONObject();
         sum.put("id", gid); sum.put("name", group.optString("name", gid));
@@ -469,15 +574,17 @@ final class ArchiveZip {
         index.put("syncedAt", System.currentTimeMillis() / 1000);
         SyncEngine.writeText(idxF, index.toString());
 
-        // profiles.json
-        JSONObject profiles = SyncEngine.readJson(SyncEngine.profilesFile(ctx));
-        if (profiles == null) { profiles = new JSONObject(); profiles.put("schema", 1); profiles.put("active", uin); profiles.put("profiles", new JSONArray()); }
-        JSONArray pa = profiles.optJSONArray("profiles"); if (pa == null) { pa = new JSONArray(); profiles.put("profiles", pa); }
-        boolean pf = false;
-        for (int i = 0; i < pa.length(); i++) if (uin.equals(pa.getJSONObject(i).optString("uin"))) { pa.getJSONObject(i).put("nickname", index.optString("nickname", profile.optString("nickname", ""))); pa.getJSONObject(i).put("uid", profile.optString("uid", index.optString("uid", ""))); pa.getJSONObject(i).put("avatar", "avatars/" + uin + ".jpg"); pf = true; }
-        if (!pf) { JSONObject p = new JSONObject(); p.put("uin", uin); p.put("nickname", profile.optString("nickname", "")); p.put("uid", profile.optString("uid", "")); p.put("avatar", "avatars/" + uin + ".jpg"); pa.put(p); }
-        if (profiles.optString("active", "").isEmpty()) profiles.put("active", uin);
-        SyncEngine.writeText(SyncEngine.profilesFile(ctx), profiles.toString());
+        // profiles.json (only add/update profile entry if we did NOT merge into an existing local profile)
+        if (!mergedIntoExistingProfile) {
+            JSONObject profiles = SyncEngine.readJson(SyncEngine.profilesFile(ctx));
+            if (profiles == null) { profiles = new JSONObject(); profiles.put("schema", 1); profiles.put("active", targetUin); profiles.put("profiles", new JSONArray()); }
+            JSONArray pa = profiles.optJSONArray("profiles"); if (pa == null) { pa = new JSONArray(); profiles.put("profiles", pa); }
+            boolean pf = false;
+            for (int i = 0; i < pa.length(); i++) if (targetUin.equals(pa.getJSONObject(i).optString("uin"))) { pa.getJSONObject(i).put("nickname", index.optString("nickname", profile.optString("nickname", ""))); pa.getJSONObject(i).put("uid", profile.optString("uid", index.optString("uid", ""))); pa.getJSONObject(i).put("avatar", "avatars/" + targetUin + ".jpg"); pf = true; }
+            if (!pf) { JSONObject p = new JSONObject(); p.put("uin", targetUin); p.put("nickname", profile.optString("nickname", "")); p.put("uid", profile.optString("uid", "")); p.put("avatar", "avatars/" + targetUin + ".jpg"); pa.put(p); }
+            if (profiles.optString("active", "").isEmpty()) profiles.put("active", targetUin);
+            SyncEngine.writeText(SyncEngine.profilesFile(ctx), profiles.toString());
+        }
         try { SyncEngine.crossSyncAfterImport(ctx); } catch (Exception ignored) {}
         return manifest;
     }

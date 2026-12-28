@@ -170,14 +170,41 @@ final class LocalServer {
             }
             if ("/api/cleanup-inferred".equals(path)) {
                 JSONObject o = new JSONObject();
-                try { int n = SyncEngine.removeAllInferred(ctx); o.put("ok", true); o.put("removed", n); }
-                catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                try {
+                    if (SyncEngine.TASK_RUNNING.get()) {
+                        o.put("ok", false); o.put("error", "已有任务正在进行，请稍候");
+                    } else {
+                        boolean started = SyncEngine.startCleanupTask(ctx);
+                        o.put("ok", started); o.put("started", started);
+                        if (!started) o.put("error", "已有任务正在进行，请稍候");
+                    }
+                } catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
                 json(out, 200, o.toString()); return;
             }
             if ("/api/reverse-cache".equals(path)) {
                 JSONObject o = new JSONObject();
-                try { int n = SyncEngine.reverseFillNow(ctx); o.put("ok", true); o.put("added", n); }
-                catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                try {
+                    if (SyncEngine.TASK_RUNNING.get()) {
+                        o.put("ok", false); o.put("error", "已有任务正在进行，请稍候");
+                    } else {
+                        boolean started = SyncEngine.startReverseFillTask(ctx);
+                        o.put("ok", started); o.put("started", started);
+                        if (!started) o.put("error", "已有任务正在进行，请稍候");
+                    }
+                } catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                json(out, 200, o.toString()); return;
+            }
+            if ("/api/dedup-qq-cache".equals(path)) {
+                JSONObject o = new JSONObject();
+                try {
+                    if (SyncEngine.TASK_RUNNING.get()) {
+                        o.put("ok", false); o.put("error", "已有任务正在进行，请稍候");
+                    } else {
+                        boolean started = SyncEngine.startDedupQqCacheTask(ctx);
+                        o.put("ok", started); o.put("started", started);
+                        if (!started) o.put("error", "已有任务正在进行，请稍候");
+                    }
+                } catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
                 json(out, 200, o.toString()); return;
             }
             if ("/api/discover-groups".equals(path)) {
@@ -299,8 +326,21 @@ final class LocalServer {
                 String root = vault.getCanonicalPath();
                 String fp = f.getCanonicalPath();
                 if (!fp.startsWith(root + File.separator)) { send(out, 403, "text/plain", "forbidden".getBytes(), null); return; }
+                // Transparent shared media pool fallback: /vault/profiles/<uin>/media/<name> -> /vault/media/<name>
+                if (!f.isFile() && rel.startsWith("profiles/")) {
+                    int mi = rel.indexOf("/media/");
+                    if (mi > "profiles/".length()) {
+                        String mname = rel.substring(mi + "/media/".length());
+                        if (!mname.isEmpty() && !mname.contains("/") && !mname.contains("..")) {
+                            File shared = new File(SyncEngine.sharedMediaDir(ctx), mname);
+                            if (shared.isFile() && shared.getCanonicalPath().startsWith(root + File.separator)) {
+                                f = shared;
+                            }
+                        }
+                    }
+                }
                 if (!f.isFile()) { send(out, 404, "text/plain", "not found".getBytes(), null); return; }
-                boolean cacheable = rel.contains("/media/") || rel.contains("/avatars/");
+                boolean cacheable = rel.contains("/media/") || rel.startsWith("media/") || rel.contains("/avatars/");
                 sendFile(out, f, headers, method, cacheable); return;
             }
 
