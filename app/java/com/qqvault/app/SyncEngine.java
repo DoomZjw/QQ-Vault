@@ -44,6 +44,13 @@ final class SyncEngine {
     static final List<String> LOG = Collections.synchronizedList(new ArrayList<>());
     static volatile long T0 = 0;
 
+    static final AtomicBoolean DISCOVER_RUNNING = new AtomicBoolean(false);
+    static volatile JSONObject discoverResult = null;
+    static volatile String discoverError = null;
+    private static volatile String cachedPlainKey = "";
+    private static volatile long cachedPlainAt = 0;
+    private static volatile Identity cachedIdentity = null;
+
     static File vault(Context c) { return new File(c.getFilesDir(), "vault"); }
     static File settingsFile(Context c) { return new File(vault(c), "settings.json"); }
     static File profilesFile(Context c) { return new File(vault(c), "profiles.json"); }
@@ -437,6 +444,15 @@ final class SyncEngine {
         return profiles;
     }
 
+    static File plainCacheDir(Context ctx) { return new File(ctx.getFilesDir(), "sync_plain_cache"); }
+
+    static void clearPlainCache(Context ctx) {
+        cachedPlainKey = "";
+        cachedPlainAt = 0;
+        cachedIdentity = null;
+        deleteTree(plainCacheDir(ctx));
+    }
+
     private static Snap prepare(Context ctx, JSONObject settings, boolean summaryOnly) throws Exception {
         File filesDir = ctx.getFilesDir();
         File vault = vault(ctx);
@@ -447,14 +463,12 @@ final class SyncEngine {
         deleteTree(sync);
         sync.mkdirs();
         File uidMeta = new File(sync, "uid_meta");
-        File plainDir = new File(sync, "plain");
-        plainDir.mkdirs();
         File walTmpDir = new File(sync, "wal_tmp");
         walTmpDir.mkdirs();
 
         phase = "识别 QQ 账号与数据库";
         long usable = filesDir.getUsableSpace();
-        log("开始同步（可用空间 " + fmtSize(usable) + "）");
+        log((summaryOnly ? "开始读取会话列表" : "开始同步") + "（可用空间 " + fmtSize(usable) + "）");
         List<Identity> allIds = probeIdentities(ctx, scripts, uidMeta);
         deleteTree(uidMeta);
         Identity id = allIds.get(0);
@@ -462,12 +476,9 @@ final class SyncEngine {
         long szGrp = id.dbSizes.containsKey("group_info.db") ? id.dbSizes.get("group_info.db") : 0L;
         long szPro = id.dbSizes.containsKey("profile_info.db") ? id.dbSizes.get("profile_info.db") : 0L;
         long needDbBytes = szMsg + szGrp + szPro;
+        String cacheKey = id.ntDirName + "|" + id.lastMod + "|" + szMsg + "|" + szGrp + "|" + szPro;
         log("账号 " + (id.uin.isEmpty() ? id.ntDirName : id.uin) + " / " + id.ntDirName
                 + "，核心库 " + fmtSize(needDbBytes) + " (nt_msg=" + fmtSize(szMsg) + ", group=" + fmtSize(szGrp) + ", profile=" + fmtSize(szPro) + ")");
-        if (needDbBytes > 0 && usable < needDbBytes + 64L * 1024 * 1024) {
-            deleteTree(sync);
-            throw new RuntimeException("设备剩余空间不足以解密聊天库（可用 " + fmtSize(usable) + "，需要约 " + fmtSize(needDbBytes + 64L * 1024 * 1024) + "），请先清理手机空间后再同步。");
-        }
 
         // Determine selected groups BEFORE parsing so unselected chats are skipped for huge speed & RAM savings!
         Set<String> selectedGroups = null;
@@ -482,18 +493,37 @@ final class SyncEngine {
             }
         }
 
+        // Reuse freshly decrypted plain DB from discoverGroups (valid for 8 min if DB unchanged) to avoid decrypting 4 GB twice!
+        File cacheDir = plainCacheDir(ctx);
+        boolean reuseCache = !summaryOnly
+                && cacheKey.equals(cachedPlainKey)
+                && (System.currentTimeMillis() - cachedPlainAt) < 8L * 60L * 1000L
+                && new File(cacheDir, "nt_msg.db").isFile();
+        File plainDir = summaryOnly ? cacheDir : (reuseCache ? cacheDir : new File(sync, "plain"));
+
         QqParser.Result res;
+        boolean keepCache = false;
         try {
-            String uidHash = md5hex(id.uid);
-            for (String name : new String[]{"nt_msg", "group_info", "profile_info"}) {
-                long dsz = id.dbSizes.containsKey(name + ".db") ? id.dbSizes.get(name + ".db") : 0L;
-                long wsz = id.dbSizes.containsKey(name + ".db-wal") ? id.dbSizes.get(name + ".db-wal") : 0L;
-                if (dsz <= 0) { log("跳过缺失: " + name + ".db"); continue; }
-                phase = "流式解密 " + name + ".db";
-                rootDecryptDb(name + ".db", id.ntDirPath + "/" + name + ".db", id.ntDirPath + "/" + name + ".db-wal",
-                        dsz, wsz, new File(plainDir, name + ".db"), new File(walTmpDir, name + ".db-wal"), uidHash);
+            if (reuseCache) {
+                log("复用刚解密的本地库缓存，跳过重复解密");
+            } else {
+                if (summaryOnly) clearPlainCache(ctx);
+                plainDir.mkdirs();
+                long curUsable = filesDir.getUsableSpace();
+                if (needDbBytes > 0 && curUsable < needDbBytes + 64L * 1024 * 1024) {
+                    throw new RuntimeException("设备剩余空间不足以解密聊天库（可用 " + fmtSize(curUsable) + "，需要约 " + fmtSize(needDbBytes + 64L * 1024 * 1024) + "），请先清理手机空间后再同步。");
+                }
+                String uidHash = md5hex(id.uid);
+                for (String name : new String[]{"nt_msg", "group_info", "profile_info"}) {
+                    long dsz = id.dbSizes.containsKey(name + ".db") ? id.dbSizes.get(name + ".db") : 0L;
+                    long wsz = id.dbSizes.containsKey(name + ".db-wal") ? id.dbSizes.get(name + ".db-wal") : 0L;
+                    if (dsz <= 0) { log("跳过缺失: " + name + ".db"); continue; }
+                    phase = "流式解密 " + name + ".db";
+                    rootDecryptDb(name + ".db", id.ntDirPath + "/" + name + ".db", id.ntDirPath + "/" + name + ".db-wal",
+                            dsz, wsz, new File(plainDir, name + ".db"), new File(walTmpDir, name + ".db-wal"), uidHash);
+                }
+                log("数据库流式解密完成");
             }
-            log("数据库流式解密完成");
 
             phase = summaryOnly ? "读取会话列表" : "解析消息与转发";
             res = QqParser.parse(plainDir, id.uin, id.uid, selectedGroups, summaryOnly);
@@ -509,16 +539,68 @@ final class SyncEngine {
                         + (nestedTotal > 0 ? (", 精确还原嵌套 " + nestedTotal + " 条(内嵌:" + res.nestedInlineResolved + " resid:" + res.nestedResidResolved + " 唯一摘要:" + res.nestedPreviewResolved + ")") : ""));
             } else {
                 log("发现 " + res.groups.length() + " 个会话");
+                cachedPlainKey = cacheKey;
+                cachedPlainAt = System.currentTimeMillis();
+                cachedIdentity = id;
+                keepCache = true;
             }
         } finally {
-            // Free multi-GB decrypted plaintext DBs immediately before copying media files
-            deleteTree(plainDir);
             deleteTree(walTmpDir);
+            if (!keepCache) {
+                if (plainDir.equals(cacheDir)) clearPlainCache(ctx);
+                else deleteTree(plainDir);
+            }
         }
 
         Snap snap = new Snap();
         snap.filesDir = filesDir; snap.sync = sync; snap.scripts = scripts; snap.plainDir = plainDir; snap.id = id; snap.res = res;
         return snap;
+    }
+
+    static boolean startDiscover(Context ctx) {
+        if (!RUNNING.compareAndSet(false, true)) return false;
+        DISCOVER_RUNNING.set(true);
+        discoverResult = null;
+        discoverError = null;
+        lastError = null; LOG.clear(); T0 = System.currentTimeMillis();
+        final Context app = ctx.getApplicationContext();
+        Thread t = new Thread(() -> {
+            File syncDir = new File(app.getFilesDir(), "sync");
+            try {
+                JSONObject settings = ensureSettings(app);
+                DEBUG_LOG = settings.optBoolean("debugLog", false);
+                Snap snap = prepare(app, settings, true);
+                JSONObject out = new JSONObject();
+                out.put("ok", true); out.put("uin", snap.id.uin);
+                out.put("groups", snap.res.groups);
+                JSONObject sg = settings.optJSONObject("selectedGroups");
+                if (sg != null && sg.optJSONArray(snap.id.uin) != null) out.put("selected", sg.optJSONArray(snap.id.uin));
+                discoverResult = out;
+            } catch (Throwable e) {
+                discoverError = e.getMessage() == null ? e.toString() : e.getMessage();
+                lastError = discoverError;
+                log("读取会话列表失败: " + discoverError);
+            } finally {
+                deleteTree(syncDir);
+                phase = "";
+                DISCOVER_RUNNING.set(false);
+                RUNNING.set(false);
+            }
+        }, "qqv-discover");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    static JSONObject getDiscoverStatus() throws Exception {
+        JSONObject o = new JSONObject();
+        boolean running = DISCOVER_RUNNING.get();
+        o.put("running", running);
+        o.put("phase", phase == null ? "" : phase);
+        o.put("log", new JSONArray(LOG));
+        o.put("error", discoverError == null ? JSONObject.NULL : discoverError);
+        if (!running && discoverResult != null) o.put("result", discoverResult);
+        return o;
     }
 
     static JSONObject discoverGroups(Context ctx) throws Exception {

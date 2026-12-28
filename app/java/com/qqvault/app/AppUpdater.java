@@ -37,7 +37,7 @@ final class AppUpdater {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) return pi.versionName;
         } catch (Exception ignored) {}
-        return "1.3.0";
+        return "1.3.1";
     }
 
     static int currentVersionCode(Context ctx) {
@@ -45,7 +45,7 @@ final class AppUpdater {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
             if (pi != null) return pi.versionCode;
         } catch (Exception ignored) {}
-        return 8;
+        return 9;
     }
 
     static JSONObject appInfo(Context ctx) throws Exception {

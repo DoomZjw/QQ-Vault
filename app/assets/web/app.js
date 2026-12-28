@@ -42,7 +42,7 @@ const state = {
   sidebarOpen: false, accountExpanded: false,
   syncing: false, syncLog: '', lastGid: {},
   pushedDepth: 0, overlayStack: [],
-  appInfo: { version: '1.3.0', author: 'DoomZjw', authorUrl: 'https://github.com/DoomZjw', repo: 'DoomZjw/QQ-Vault', repoUrl: 'https://github.com/DoomZjw/QQ-Vault' },
+  appInfo: { version: '1.3.1', author: 'DoomZjw', authorUrl: 'https://github.com/DoomZjw', repo: 'DoomZjw/QQ-Vault', repoUrl: 'https://github.com/DoomZjw/QQ-Vault' },
   updateInfo: null, checkingUpdate: false, downloadingUpdate: false, updateDlStatus: null,
 };
 
@@ -502,20 +502,47 @@ function updateFilterBanner() {
 
 /* ---------------- group selection & sync ---------------- */
 async function startSyncFlow(forcePick) {
-  if (state.syncing) return;
+  if (state.syncing || state._discovering) return;
   closeSidebar();
-  let disc = null;
-  try { disc = await apiPost('/api/discover-groups', {}); } catch (e) { disc = null; }
-  if (!disc || !disc.ok) {
-    if (disc && disc.error) toast('读取群列表失败: ' + disc.error, 3000);
-    else toast('读取群列表失败（网页预览模式不支持）', 3000);
-    return;
+  state._discovering = true;
+  const eb = $('#empty-sync'); if (eb) { eb.disabled = true; eb.textContent = '正在读取会话列表…'; }
+  const pb = $('#pick-groups'); if (pb) pb.disabled = true;
+  showSyncIndicator('正在读取 QQ 数据库与会话列表…', '首次读取大库可能需要约半分钟，请稍候');
+  try {
+    const start = await apiPost('/api/discover-groups', {});
+    if (!start || !start.ok) {
+      toast('读取群列表失败: ' + ((start && start.error) || '网页预览模式不支持'), 3200);
+      return;
+    }
+    let disc = null;
+    for (let i = 0; i < 1800; i++) {
+      await new Promise((r) => setTimeout(r, 350));
+      const st = await apiGet('/api/discover-status').catch(() => null);
+      if (!st) continue;
+      if (st.running) {
+        const last = Array.isArray(st.log) && st.log.length ? String(st.log[st.log.length - 1]).replace(/^\[\d+ms\]\s*/, '') : '';
+        showSyncIndicator(st.phase || '正在读取会话列表…', last);
+        continue;
+      }
+      if (st.error) { toast('读取群列表失败: ' + st.error, 3600); return; }
+      disc = st.result;
+      break;
+    }
+    if (!disc || !disc.ok) { toast('读取群列表超时或失败', 3200); return; }
+    hideSyncIndicator();
+    const uin = disc.uin; const groups = disc.groups || [];
+    let sel = disc.selected;
+    if (!sel && state.settings.selectedGroups && state.settings.selectedGroups[uin]) sel = state.settings.selectedGroups[uin];
+    if (!forcePick && sel && sel.length) { doSync(); return; }
+    showGroupChooser(uin, groups, sel || []);
+  } catch (e) {
+    toast('读取群列表失败: ' + (e.message || '网页预览模式不支持'), 3200);
+  } finally {
+    state._discovering = false;
+    if (!state.syncing) hideSyncIndicator();
+    const eb2 = $('#empty-sync'); if (eb2) { eb2.disabled = false; eb2.textContent = '选择群并同步'; }
+    const pb2 = $('#pick-groups'); if (pb2) pb2.disabled = false;
   }
-  const uin = disc.uin; const groups = disc.groups || [];
-  let sel = disc.selected;
-  if (!sel && state.settings.selectedGroups && state.settings.selectedGroups[uin]) sel = state.settings.selectedGroups[uin];
-  if (!forcePick && sel && sel.length) { doSync(); return; }
-  showGroupChooser(uin, groups, sel || []);
 }
 function showGroupChooser(uin, groups, preselected) {
   const pre = new Set((preselected || []).map(String));
@@ -2278,8 +2305,13 @@ async function pollSync() {
 }
 
 async function watchRunningSync() {
-  if (state._polling || state.syncing) return;
+  if (state._polling || state.syncing || state._discovering) return;
   try {
+    const ds = await apiGet('/api/discover-status').catch(() => null);
+    if (ds && ds.running) {
+      startSyncFlow(true);
+      return;
+    }
     const s = await apiGet('/api/status');
     if (s && s.syncing) {
       state.syncing = true;

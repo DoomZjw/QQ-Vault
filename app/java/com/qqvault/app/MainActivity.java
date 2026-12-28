@@ -305,6 +305,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        SyncEngine.clearPlainCache(this);
         if (server != null) server.stop();
         super.onDestroy();
     }

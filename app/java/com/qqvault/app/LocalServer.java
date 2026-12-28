@@ -182,9 +182,23 @@ final class LocalServer {
             }
             if ("/api/discover-groups".equals(path)) {
                 JSONObject o = new JSONObject();
-                try { o = SyncEngine.discoverGroups(ctx); }
-                catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                try {
+                    if (SyncEngine.DISCOVER_RUNNING.get()) {
+                        o.put("ok", true); o.put("started", false); o.put("running", true);
+                    } else if (SyncEngine.RUNNING.get()) {
+                        o.put("ok", false); o.put("error", "正在同步中，请稍候");
+                    } else {
+                        boolean started = SyncEngine.startDiscover(ctx);
+                        o.put("ok", started); o.put("started", started);
+                        if (!started) o.put("error", "正在同步中，请稍候");
+                    }
+                } catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
                 json(out, 200, o.toString()); return;
+            }
+            if ("/api/discover-status".equals(path)) {
+                try { json(out, 200, SyncEngine.getDiscoverStatus().toString()); }
+                catch (Exception e) { json(out, 200, "{\"running\":false,\"error\":\"status error\"}"); }
+                return;
             }
             if ("/api/stats".equals(path)) {
                 JSONObject o = new JSONObject();

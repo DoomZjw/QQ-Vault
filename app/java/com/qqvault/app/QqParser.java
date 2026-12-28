@@ -63,11 +63,16 @@ final class QqParser {
         if (v < 0) return "Cache_-" + Long.toHexString(-v);
         return "Cache_" + Long.toHexString(v);
     }
+    private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
     static String hex(byte[] b) {
-        if (b == null) return "";
-        StringBuilder sb = new StringBuilder();
-        for (byte x : b) sb.append(String.format("%02x", x & 0xff));
-        return sb.toString();
+        if (b == null || b.length == 0) return "";
+        char[] out = new char[b.length * 2];
+        for (int i = 0; i < b.length; i++) {
+            int v = b[i] & 0xff;
+            out[i * 2] = HEX_CHARS[v >>> 4];
+            out[i * 2 + 1] = HEX_CHARS[v & 0x0f];
+        }
+        return new String(out);
     }
     static String suffix(String name) {
         if (name == null) return "";
@@ -655,39 +660,90 @@ final class QqParser {
         }
     }
 
-    private static void indexExtraTableForwards(SQLiteDatabase nt, Result res) {
+    private static void collectPendingForwards(JSONArray segs, Result res, java.util.Set<String> needResids, java.util.Set<String> needPreviews, int depth) {
+        if (segs == null || depth > 6) return;
+        for (int i = 0; i < segs.length(); i++) {
+            JSONObject s = segs.optJSONObject(i); if (s == null) continue;
+            if (!"forward".equals(s.optString("k"))) continue;
+            JSONArray items = s.optJSONArray("items");
+            if (items == null || items.length() == 0) {
+                String resid = s.optString("resid", "").trim();
+                if (!resid.isEmpty() && !res.forwardByResid.containsKey(resid)) needResids.add(resid);
+                String pk = forwardPreviewKey(s);
+                if (pk != null && !res.forwardByPreview.containsKey(pk)) needPreviews.add(pk);
+            } else {
+                for (int j = 0; j < items.length(); j++) {
+                    JSONObject it = items.optJSONObject(j);
+                    if (it != null) collectPendingForwards(it.optJSONArray("segments"), res, needResids, needPreviews, depth + 1);
+                }
+            }
+        }
+    }
+
+    /** Demand-driven forward scan: ONLY parses 40900 blobs matching unresolved resids/previews needed by selected chats (prevents OOM on 4 GB DBs). */
+    private static void indexNeededForwardsFromDb(SQLiteDatabase nt, Result res, java.util.Set<String> needResids, java.util.Set<String> needPreviews) {
+        if ((needResids.isEmpty() && needPreviews.isEmpty()) || nt == null) return;
         boolean prevCollect = res.collectMedia;
         res.collectMedia = false;
+        int matched = 0;
         try {
-            for (String table : new String[]{"c2c_temp_msg_table", "discuss_msg_table", "dataline_msg_table"}) {
+            String[] tables = {"group_msg_table", "c2c_msg_table", "c2c_temp_msg_table", "discuss_msg_table", "dataline_msg_table"};
+            for (String table : tables) {
+                if (needResids.isEmpty() && needPreviews.isEmpty()) break;
                 if (!hasColumn(nt, table, "40800") || !hasColumn(nt, table, "40900")) continue;
                 String sql = "select rowid,"
-                        + "case when length(\"40800\") <= 1500000 then \"40800\" else NULL end,"
-                        + "case when length(\"40900\") <= 1500000 then \"40900\" else NULL end"
-                        + " from \"" + table + "\" where rowid > ? order by rowid limit 4000";
-                long lastRowId = 0, maxRowId = queryMaxRowId(nt, table), badStep = 2000;
-                int badChunks = 0;
-                while (lastRowId < maxRowId && badChunks < 40) {
+                        + "case when \"40900\" is not null and length(\"40900\") > 0 and length(\"40800\") <= 1500000 then \"40800\" else NULL end,"
+                        + "case when \"40900\" is not null and length(\"40900\") > 0 and length(\"40900\") <= 1500000 then \"40900\" else NULL end"
+                        + " from \"" + table + "\" where rowid > ? order by rowid limit 6000";
+                long lastRowId = 0, maxRowId = queryMaxRowId(nt, table), badStep = 4000;
+                int bad = 0;
+                while (lastRowId < maxRowId && bad < 60 && (!needResids.isEmpty() || !needPreviews.isEmpty())) {
                     Cursor c = null; int batch = 0;
                     try {
                         c = nt.rawQuery(sql, new String[]{String.valueOf(lastRowId)});
                         while (c.moveToNext()) {
                             batch++; lastRowId = c.getLong(0);
                             if (c.isNull(2)) continue;
+                            byte[] blob = c.isNull(1) ? null : c.getBlob(1);
+                            if (blob == null || blob.length == 0) continue;
+                            // Inspect outer 40800 metadata ONLY first (no 40900 parse unless it matches a needed resid or preview!)
+                            JSONArray metaSegs = parseMsgBody(blob, null, res);
+                            boolean hit = false;
+                            for (int i = 0; i < metaSegs.length(); i++) {
+                                JSONObject s = metaSegs.optJSONObject(i);
+                                if (s == null || !"forward".equals(s.optString("k"))) continue;
+                                String r = s.optString("resid", "").trim();
+                                String pk = forwardPreviewKey(s);
+                                if ((!r.isEmpty() && needResids.contains(r)) || (pk != null && needPreviews.contains(pk))) {
+                                    hit = true; break;
+                                }
+                            }
+                            if (!hit) continue;
                             byte[] fwd = c.getBlob(2);
                             if (fwd == null || fwd.length == 0) continue;
-                            byte[] blob = c.isNull(1) ? null : c.getBlob(1);
-                            if (blob != null) parseMsgBody(blob, fwd, res);
+                            JSONArray fullSegs = parseMsgBody(blob, fwd, res);
+                            for (int i = 0; i < fullSegs.length(); i++) {
+                                JSONObject s = fullSegs.optJSONObject(i);
+                                if (s == null || !"forward".equals(s.optString("k"))) continue;
+                                String r = s.optString("resid", "").trim();
+                                String pk = forwardPreviewKey(s);
+                                if (!r.isEmpty() && res.forwardByResid.containsKey(r)) needResids.remove(r);
+                                if (pk != null && res.forwardByPreview.containsKey(pk)) needPreviews.remove(pk);
+                                matched++;
+                            }
                         }
-                        badStep = 2000;
-                        if (batch < 4000) break;
+                        badStep = 4000;
+                        if (batch < 6000) break;
                     } catch (Exception e) {
-                        badChunks++;
+                        bad++;
                         if (maxRowId == Long.MAX_VALUE) break;
-                        lastRowId += badStep; badStep = Math.min(badStep * 2L, 100000L);
+                        lastRowId += badStep;
+                        long cap = Math.max(100000L, (maxRowId - lastRowId) / 16L);
+                        badStep = Math.min(badStep * 2L, Math.max(4000L, cap));
                     } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
                 }
             }
+            if (matched > 0) SyncEngine.log("按需跨表匹配嵌套转发 " + matched + " 条");
         } finally {
             res.collectMedia = prevCollect;
         }
@@ -956,98 +1012,73 @@ final class QqParser {
                 return res;
             }
 
-            // Full/selective group_msg_table resilient rowid-chunked scan
+            // Full/selective group_msg_table scan: index-first per selected group (<1s!), with resilient rowid-chunk fallback!
             Map<String, JSONObject> groups = new LinkedHashMap<>();
             boolean has40062 = hasColumn(nt, "group_msg_table", "40062");
-            String gSql = "select rowid,\"40001\",\"40003\",\"40011\",\"40012\",\"40013\",\"40020\",\"40021\",\"40030\",\"40033\",\"40050\",\"40090\",\"40093\","
-                    + "case when \"40800\" is not null and length(\"40800\") <= 1500000 then \"40800\" else NULL end,"
-                    + "case when \"40900\" is not null and length(\"40900\") <= 1500000 then \"40900\" else NULL end,"
-                    + "\"40850\"" + (has40062 ? ",case when length(\"40062\") <= 500000 then \"40062\" else NULL end" : "")
-                    + " from group_msg_table where rowid > ? order by rowid limit 4000";
-            long lastRowId = 0, maxRowId = queryMaxRowId(nt, "group_msg_table"), badStep = 2000;
-            int gRows = 0, gBad = 0;
-            while (lastRowId < maxRowId && gBad < 80) {
-                Cursor q = null; int batch = 0;
-                try {
-                    q = nt.rawQuery(gSql, new String[]{String.valueOf(lastRowId)});
-                    while (q.moveToNext()) {
-                        batch++; gRows++;
-                        lastRowId = q.getLong(0);
-                        try {
+            java.util.Set<String> fallbackGids = new java.util.LinkedHashSet<>();
+            boolean doFullGroupScan = (selectedGroups == null);
+            if (selectedGroups != null) {
+                java.util.List<String> selGroupIds = new ArrayList<>();
+                for (String s : selectedGroups) if (s != null && !s.startsWith("c2c_")) selGroupIds.add(s);
+                for (int giIdx = 0; giIdx < selGroupIds.size(); giIdx++) {
+                    String wantGid = selGroupIds.get(giIdx);
+                    SyncEngine.phase = "读取群聊 (" + (giIdx + 1) + "/" + selGroupIds.size() + ")";
+                    String idxSql = "select rowid,\"40001\",\"40003\",\"40011\",\"40012\",\"40013\",\"40020\",\"40021\",\"40030\",\"40033\",\"40050\",\"40090\",\"40093\","
+                            + "case when \"40800\" is not null and length(\"40800\") <= 1500000 then \"40800\" else NULL end,"
+                            + "case when \"40900\" is not null and length(\"40900\") <= 1500000 then \"40900\" else NULL end,"
+                            + "\"40850\"" + (has40062 ? ",case when length(\"40062\") <= 500000 then \"40062\" else NULL end" : "")
+                            + " from group_msg_table where \"40021\"=?";
+                    Cursor q = null;
+                    try {
+                        q = nt.rawQuery(idxSql, new String[]{wantGid});
+                        while (q.moveToNext()) {
+                            consumeGroupMsgRow(q, has40062, uin, groupNames, membersByGid, groups, res);
+                        }
+                    } catch (Exception e) {
+                        SyncEngine.log("群 " + wantGid + " 索引查询遇到异常，切入分段容错扫描: " + e.getMessage());
+                        groups.remove(wantGid);
+                        fallbackGids.add(wantGid);
+                    } finally { if (q != null) try { q.close(); } catch (Exception ignored) {} }
+                }
+            }
+            if (doFullGroupScan || !fallbackGids.isEmpty()) {
+                java.util.Set<String> scanTargets = doFullGroupScan ? null : fallbackGids;
+                String gSql = "select rowid,\"40001\",\"40003\",\"40011\",\"40012\",\"40013\",\"40020\",\"40021\",\"40030\",\"40033\",\"40050\",\"40090\",\"40093\","
+                        + "case when \"40800\" is not null and length(\"40800\") <= 1500000 then \"40800\" else NULL end,"
+                        + "case when \"40900\" is not null and length(\"40900\") <= 1500000 then \"40900\" else NULL end,"
+                        + "\"40850\"" + (has40062 ? ",case when length(\"40062\") <= 500000 then \"40062\" else NULL end" : "")
+                        + " from group_msg_table where rowid > ? order by rowid limit 4000";
+                long lastRowId = 0, maxRowId = queryMaxRowId(nt, "group_msg_table"), badStep = 2000;
+                int gRows = 0, gBad = 0;
+                while (lastRowId < maxRowId && gBad < 80) {
+                    Cursor q = null; int batch = 0;
+                    try {
+                        q = nt.rawQuery(gSql, new String[]{String.valueOf(lastRowId)});
+                        while (q.moveToNext()) {
+                            batch++; gRows++;
+                            lastRowId = q.getLong(0);
                             String gid = q.isNull(7) ? "" : q.getString(7);
                             if (gid.isEmpty() && !q.isNull(8)) gid = q.getString(8);
                             if (gid == null || gid.isEmpty()) continue;
-                            String sUid = q.isNull(6) ? "" : q.getString(6);
-                            String sUin = q.isNull(9) ? "" : q.getString(9);
-                            String card = q.isNull(11) ? "" : q.getString(11);
-                            String nick = q.isNull(12) ? "" : q.getString(12);
-                            String disp = !card.trim().isEmpty() ? card.trim() : nick.trim();
-                            if (!disp.isEmpty()) {
-                                if (!sUid.isEmpty()) res.nameByUid.putIfAbsent(sUid, disp);
-                                if (!sUin.isEmpty() && !"0".equals(sUin)) res.nameByUin.putIfAbsent(sUin, disp);
-                            }
-                            boolean want = (selectedGroups == null || selectedGroups.contains(gid));
-                            if (!want) {
-                                // Only index 40900 forwards from unselected groups (without registering their media)
-                                if (!q.isNull(14)) {
-                                    byte[] fwd = q.getBlob(14);
-                                    byte[] blob = q.isNull(13) ? null : q.getBlob(13);
-                                    if (blob != null && fwd != null && fwd.length > 0) {
-                                        res.collectMedia = false;
-                                        try { parseMsgBody(blob, fwd, res); } finally { res.collectMedia = true; }
-                                    }
-                                }
-                                continue;
-                            }
-                            JSONObject g = groups.get(gid);
-                            if (g == null) {
-                                g = new JSONObject();
-                                g.put("id", gid);
-                                g.put("name", groupNames.getOrDefault(gid, ""));
-                                g.put("members", membersByGid.containsKey(gid) ? membersByGid.get(gid) : new JSONArray());
-                                g.put("messages", new JSONArray());
-                                groups.put(gid, g);
-                            }
-                            JSONObject msg = new JSONObject();
-                            msg.put("id", q.getString(1));
-                            msg.put("seq", q.isNull(2) ? 0 : q.getLong(2));
-                            long dir = q.isNull(5) ? 0 : q.getLong(5);
-                            long ts = q.isNull(10) ? 0 : q.getLong(10);
-                            JSONObject sender = new JSONObject();
-                            sender.put("uin", sUin); sender.put("uid", sUid);
-                            sender.put("name", !disp.isEmpty() ? disp : sUin);
-                            msg.put("sender", sender);
-                            msg.put("ts", ts);
-                            msg.put("self", sUin.equals(uin) || dir == 1 || dir == 2);
-                            byte[] blob = q.isNull(13) ? null : q.getBlob(13);
-                            byte[] fwd = q.isNull(14) ? null : q.getBlob(14);
-                            JSONArray segs = parseMsgBody(blob, fwd, res);
-                            msg.put("segments", segs);
-                            String type = segs.length() == 0 ? "empty" : segs.length() == 1 ? segs.getJSONObject(0).optString("k", "unknown") : "mixed";
-                            msg.put("type", type);
-                            if (!q.isNull(15) && q.getLong(15) != 0) msg.put("replySeq", q.getLong(15));
-                            if (has40062 && !q.isNull(16)) {
-                                JSONArray rx = parseReactions40062(q.getBlob(16));
-                                if (rx.length() > 0) msg.put("reactions", rx);
-                            }
-                            g.getJSONArray("messages").put(msg);
-                        } catch (Exception ignoredRow) {}
-                    }
-                    badStep = 2000;
-                    if ((gRows % 60000) == 0 && gRows > 0) {
-                        SyncEngine.phase = "解析群聊消息 (" + (gRows / 10000) + " 万行)";
-                    }
-                    if (batch < 4000) break;
-                } catch (Exception e) {
-                    gBad++;
-                    if (gBad <= 3) SyncEngine.log("group_msg_table rowid>" + lastRowId + " 遇到损坏页并跳过: " + e.getMessage());
-                    if (maxRowId == Long.MAX_VALUE) break;
-                    lastRowId += badStep;
-                    long cap = Math.max(100000L, (maxRowId - lastRowId) / 16L);
-                    badStep = Math.min(badStep * 2L, Math.max(2000L, cap));
-                } finally { if (q != null) try { q.close(); } catch (Exception ignored) {} }
+                            if (scanTargets != null && !scanTargets.contains(gid)) continue;
+                            consumeGroupMsgRow(q, has40062, uin, groupNames, membersByGid, groups, res);
+                        }
+                        badStep = 2000;
+                        if ((gRows % 60000) == 0 && gRows > 0) {
+                            SyncEngine.phase = "容错解析群聊消息 (" + (gRows / 10000) + " 万行)";
+                        }
+                        if (batch < 4000) break;
+                    } catch (Exception e) {
+                        gBad++;
+                        if (gBad <= 3) SyncEngine.log("group_msg_table rowid>" + lastRowId + " 遇到损坏页并跳过: " + e.getMessage());
+                        if (maxRowId == Long.MAX_VALUE) break;
+                        lastRowId += badStep;
+                        long cap = Math.max(100000L, (maxRowId - lastRowId) / 16L);
+                        badStep = Math.min(badStep * 2L, Math.max(2000L, cap));
+                    } finally { if (q != null) try { q.close(); } catch (Exception ignored) {} }
+                }
+                if (gBad > 0) SyncEngine.log("group_msg_table: 已读 " + gRows + " 行（跳过 " + gBad + " 处损坏区间）");
             }
-            if (gBad > 0) SyncEngine.log("group_msg_table: 已读 " + gRows + " 行（跳过 " + gBad + " 处损坏区间）");
 
             // group summaries
             for (JSONObject g : groups.values()) {
@@ -1074,10 +1105,28 @@ final class QqParser {
                 res.fullGroups.put(g);
             }
 
-            // private chats (c2c_msg_table)
-            parseC2cChats(nt, uin, uid, profile.optString("nickname", ""), profilesByUid, profilesByUin, selectedGroups, res);
-            // index any remaining tables (temp c2c, discuss, dataline) for global resid/preview lookup
-            indexExtraTableForwards(nt, res);
+            // private chats (c2c_msg_table) — only scan if selectedGroups is null or contains at least one c2c_* chat
+            boolean wantAnyC2c = (selectedGroups == null);
+            if (!wantAnyC2c) for (String s : selectedGroups) if (s != null && s.startsWith("c2c_")) { wantAnyC2c = true; break; }
+            if (wantAnyC2c) {
+                parseC2cChats(nt, uin, uid, profile.optString("nickname", ""), profilesByUid, profilesByUin, selectedGroups, res);
+            }
+
+            // Demand-driven cross-table forward resolution ONLY for unresolved nested forwards actually inside selected chats!
+            java.util.Set<String> needResids = new java.util.HashSet<>();
+            java.util.Set<String> needPreviews = new java.util.HashSet<>();
+            for (int i = 0; i < res.fullGroups.length(); i++) {
+                JSONObject g = res.fullGroups.optJSONObject(i);
+                JSONArray msgs = g == null ? null : g.optJSONArray("messages");
+                if (msgs != null) for (int j = 0; j < msgs.length(); j++) {
+                    JSONObject m = msgs.optJSONObject(j);
+                    if (m != null) collectPendingForwards(m.optJSONArray("segments"), res, needResids, needPreviews, 0);
+                }
+            }
+            if (!needResids.isEmpty() || !needPreviews.isEmpty()) {
+                SyncEngine.phase = "按需关联嵌套转发 (" + (needResids.size() + needPreviews.size()) + " 条)";
+                indexNeededForwardsFromDb(nt, res, needResids, needPreviews);
+            }
         } finally {
             if (gi != null) try { gi.close(); } catch (Exception e) {}
             if (pi != null) try { pi.close(); } catch (Exception e) {}
@@ -1086,36 +1135,104 @@ final class QqParser {
         return res;
     }
 
-    /** Ultra-fast lightweight group summary scan for "选择要读取的群" (reads zero message blobs). */
+    private static void consumeGroupMsgRow(Cursor q, boolean has40062, String uin,
+                                           Map<String, String> groupNames, Map<String, JSONArray> membersByGid,
+                                           Map<String, JSONObject> groups, Result res) {
+        try {
+            String gid = q.isNull(7) ? "" : q.getString(7);
+            if (gid.isEmpty() && !q.isNull(8)) gid = q.getString(8);
+            if (gid == null || gid.isEmpty()) return;
+            String sUid = q.isNull(6) ? "" : q.getString(6);
+            String sUin = q.isNull(9) ? "" : q.getString(9);
+            String card = q.isNull(11) ? "" : q.getString(11);
+            String nick = q.isNull(12) ? "" : q.getString(12);
+            String disp = !card.trim().isEmpty() ? card.trim() : nick.trim();
+            if (!disp.isEmpty()) {
+                if (!sUid.isEmpty()) res.nameByUid.putIfAbsent(sUid, disp);
+                if (!sUin.isEmpty() && !"0".equals(sUin)) res.nameByUin.putIfAbsent(sUin, disp);
+            }
+            JSONObject g = groups.get(gid);
+            if (g == null) {
+                g = new JSONObject();
+                g.put("id", gid);
+                g.put("name", groupNames.getOrDefault(gid, ""));
+                g.put("members", membersByGid.containsKey(gid) ? membersByGid.get(gid) : new JSONArray());
+                g.put("messages", new JSONArray());
+                groups.put(gid, g);
+            }
+            JSONObject msg = new JSONObject();
+            msg.put("id", q.getString(1));
+            msg.put("seq", q.isNull(2) ? 0 : q.getLong(2));
+            long dir = q.isNull(5) ? 0 : q.getLong(5);
+            long ts = q.isNull(10) ? 0 : q.getLong(10);
+            JSONObject sender = new JSONObject();
+            sender.put("uin", sUin); sender.put("uid", sUid);
+            sender.put("name", !disp.isEmpty() ? disp : sUin);
+            msg.put("sender", sender);
+            msg.put("ts", ts);
+            msg.put("self", sUin.equals(uin) || dir == 1 || dir == 2);
+            byte[] blob = q.isNull(13) ? null : q.getBlob(13);
+            byte[] fwd = q.isNull(14) ? null : q.getBlob(14);
+            JSONArray segs = parseMsgBody(blob, fwd, res);
+            msg.put("segments", segs);
+            String type = segs.length() == 0 ? "empty" : segs.length() == 1 ? segs.getJSONObject(0).optString("k", "unknown") : "mixed";
+            msg.put("type", type);
+            if (!q.isNull(15) && q.getLong(15) != 0) msg.put("replySeq", q.getLong(15));
+            if (has40062 && !q.isNull(16)) {
+                JSONArray rx = parseReactions40062(q.getBlob(16));
+                if (rx.length() > 0) msg.put("reactions", rx);
+            }
+            g.getJSONArray("messages").put(msg);
+        } catch (Exception ignoredRow) {}
+    }
+
+    /** Ultra-fast lightweight group summary scan for "选择要读取的群" (index GROUP BY first, resilient rowid fallback). */
     private static void parseGroupSummariesFast(SQLiteDatabase nt, Map<String, String> groupNames,
                                                 Map<String, JSONArray> membersByGid, Result res) {
         Map<String, long[]> stats = new LinkedHashMap<>(); // gid -> [count, lastTs]
-        String sql = "select rowid,\"40021\",\"40030\",\"40050\" from group_msg_table where rowid > ? order by rowid limit 8000";
-        long lastRowId = 0, maxRowId = queryMaxRowId(nt, "group_msg_table"), badStep = 4000;
-        int bad = 0;
-        while (lastRowId < maxRowId && bad < 80) {
-            Cursor c = null; int batch = 0;
-            try {
-                c = nt.rawQuery(sql, new String[]{String.valueOf(lastRowId)});
-                while (c.moveToNext()) {
-                    batch++; lastRowId = c.getLong(0);
-                    String gid = c.isNull(1) ? "" : c.getString(1);
-                    if (gid.isEmpty() && !c.isNull(2)) gid = c.getString(2);
-                    if (gid == null || gid.isEmpty()) continue;
-                    long ts = c.isNull(3) ? 0 : c.getLong(3);
-                    long[] st = stats.get(gid);
-                    if (st == null) { st = new long[]{0, 0}; stats.put(gid, st); }
-                    st[0]++; if (ts > st[1]) st[1] = ts;
-                }
-                badStep = 4000;
-                if (batch < 8000) break;
-            } catch (Exception e) {
-                bad++;
-                if (maxRowId == Long.MAX_VALUE) break;
-                lastRowId += badStep;
-                long cap = Math.max(100000L, (maxRowId - lastRowId) / 16L);
-                badStep = Math.min(badStep * 2L, Math.max(4000L, cap));
-            } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
+        boolean fastOk = false;
+        Cursor fc = null;
+        try {
+            fc = nt.rawQuery("select \"40021\", count(*), max(\"40050\") from group_msg_table where \"40021\" is not null and \"40021\" != '' group by \"40021\"", null);
+            while (fc.moveToNext()) {
+                String gid = fc.getString(0);
+                if (gid == null || gid.isEmpty()) continue;
+                stats.put(gid, new long[]{fc.getLong(1), fc.isNull(2) ? 0L : fc.getLong(2)});
+            }
+            fastOk = !stats.isEmpty();
+        } catch (Exception ignored) {
+            stats.clear();
+        } finally { if (fc != null) try { fc.close(); } catch (Exception ignored) {} }
+
+        if (!fastOk) {
+            String sql = "select rowid,\"40021\",\"40030\",\"40050\" from group_msg_table where rowid > ? order by rowid limit 8000";
+            long lastRowId = 0, maxRowId = queryMaxRowId(nt, "group_msg_table"), badStep = 4000;
+            int bad = 0, rows = 0;
+            while (lastRowId < maxRowId && bad < 80) {
+                Cursor c = null; int batch = 0;
+                try {
+                    c = nt.rawQuery(sql, new String[]{String.valueOf(lastRowId)});
+                    while (c.moveToNext()) {
+                        batch++; rows++; lastRowId = c.getLong(0);
+                        String gid = c.isNull(1) ? "" : c.getString(1);
+                        if (gid.isEmpty() && !c.isNull(2)) gid = c.getString(2);
+                        if (gid == null || gid.isEmpty()) continue;
+                        long ts = c.isNull(3) ? 0 : c.getLong(3);
+                        long[] st = stats.get(gid);
+                        if (st == null) { st = new long[]{0, 0}; stats.put(gid, st); }
+                        st[0]++; if (ts > st[1]) st[1] = ts;
+                    }
+                    badStep = 4000;
+                    if ((rows % 160000) == 0 && rows > 0) SyncEngine.phase = "读取会话列表 (" + (rows / 10000) + " 万行)";
+                    if (batch < 8000) break;
+                } catch (Exception e) {
+                    bad++;
+                    if (maxRowId == Long.MAX_VALUE) break;
+                    lastRowId += badStep;
+                    long cap = Math.max(100000L, (maxRowId - lastRowId) / 16L);
+                    badStep = Math.min(badStep * 2L, Math.max(4000L, cap));
+                } finally { if (c != null) try { c.close(); } catch (Exception ignored) {} }
+            }
         }
         for (Map.Entry<String, long[]> en : stats.entrySet()) {
             try {
@@ -1270,17 +1387,7 @@ final class QqParser {
                         if (key.isEmpty()) continue;
                         String cid = "c2c_" + key;
                         boolean want = (selectedGroups == null || selectedGroups.contains(cid));
-                        if (!want) {
-                            if (!q.isNull(12)) {
-                                byte[] fwd = q.getBlob(12);
-                                byte[] blob = q.isNull(11) ? null : q.getBlob(11);
-                                if (blob != null && fwd != null && fwd.length > 0) {
-                                    res.collectMedia = false;
-                                    try { parseMsgBody(blob, fwd, res); } finally { res.collectMedia = true; }
-                                }
-                            }
-                            continue;
-                        }
+                        if (!want) continue;
                         String card = q.isNull(9) ? "" : q.getString(9);
                         String nick = q.isNull(10) ? "" : q.getString(10);
 
