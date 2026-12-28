@@ -186,7 +186,11 @@ window.qqvaultBack = function () {
     if (typeof lbState !== 'undefined' && lbState.scale > 1.05) { lbResetZoom(); return true; }
     closeLightbox(); return true;
   }
-  if (!$('#sheet').classList.contains('hidden')) { closeSheet(); return true; }
+  if (!$('#sheet').classList.contains('hidden')) {
+    if (state.sheetKind === 'ignored') { openStorageSettings(); return true; }
+    if (state.sheetKind === 'settings-sub') { openSettings(); return true; }
+    closeSheet(); return true;
+  }
   if (state.sidebarOpen && !isDesktop()) { closeSidebar(); return true; }
   if (state.searchOpen) { closeSearch(); return true; }
   if (state.view !== 'chat') { setView('chat'); return true; }
@@ -200,7 +204,7 @@ function hideLightboxDirect() {
   if (typeof lbState !== 'undefined') { lbState.scale = 1; lbState.tx = 0; lbState.ty = 0; lbState.mode = null; lbState.animating = false; }
   updateJumpBtn();
 }
-function hideSheetDirect() { $('#sheet').classList.add('hidden'); updateJumpBtn(); }
+function hideSheetDirect() { $('#sheet').classList.add('hidden'); state.sheetKind = ''; updateJumpBtn(); }
 function hideMenuDirect() { const m = $('#menu'); if (m) m.classList.add('hidden'); const b = $('#menu-body'); if (b) b.innerHTML = ''; }
 function overlayClose(kind) {
   const top = state.overlayStack[state.overlayStack.length - 1];
@@ -2002,7 +2006,8 @@ function initLightboxGestures() {
 }
 
 /* ---------------- sheets ---------------- */
-function openSheet(title, html, cls) {
+function openSheet(title, html, cls, kind) {
+  state.sheetKind = kind || '';
   $('#sheet-title').textContent = title;
   $('#sheet-body').innerHTML = html;
   $('#sheet-body').className = 'sheet-body' + (cls ? ' ' + cls : '');
@@ -2041,8 +2046,8 @@ async function openIgnoredManager() {
     }
     html += `</div><button class="btn danger" id="ig-clear-all" style="width:100%;margin-top:12px">清空全部忽略项（共 ${items.length} 条）</button>`;
   }
-  html += `<button class="menu-btn" id="ig-back" style="margin-top:10px">返回设置</button>`;
-  openSheet('永久删除管理', html);
+  html += `<button class="menu-btn" id="ig-back" style="margin-top:10px">返回空间整理</button>`;
+  openSheet('永久删除管理', html, '', 'ignored');
   const body = $('#sheet-body');
   $$('.ig-restore', body).forEach((b) => b.addEventListener('click', async () => {
     const r = await apiPost('/api/ignored-media', { action: 'remove', md5: b.dataset.md5 });
@@ -2053,14 +2058,18 @@ async function openIgnoredManager() {
     const r = await apiPost('/api/ignored-media', { action: 'clear' });
     if (r && r.ok) { state.settings.ignoredMedia = []; toast('已清空忽略列表'); openIgnoredManager(); }
   });
-  $('#ig-back', body).addEventListener('click', openSettings);
+  $('#ig-back', body).addEventListener('click', openStorageSettings);
 }
 
 async function openSettings() {
   const s = state.settings;
   const curTheme = s.theme || 'qq';
   const sync = state.syncing ? '同步中…' : (s.lastSyncAt ? `上次同步 ${new Date(s.lastSyncAt * 1000).toLocaleString()}` : '尚未同步');
+  const autoDesc = s.autoSync
+    ? `自动同步开（每 ${Number(s.autoSyncIntervalMin || 30) >= 60 ? (Number(s.autoSyncIntervalMin || 30) / 60) + ' 小时' : (s.autoSyncIntervalMin || 30) + ' 分钟'}）`
+    : '自动同步关';
   const igCount = Array.isArray(s.ignoredMedia) ? s.ignoredMedia.length : 0;
+  const ver = (state.appInfo && state.appInfo.version) || '1.3.4';
   let html = `
   <div class="set-group"><h4>外观与主题</h4>
     <div class="theme-cards">
@@ -2085,43 +2094,28 @@ async function openSettings() {
   <div class="set-group"><h4>同步</h4>
     <div class="set-card">
       <div class="set-row"><div><div>立即同步</div><div class="desc" id="sync-status">${esc(sync)}</div></div><button class="btn" id="sync-btn" ${state.syncing ? 'disabled' : ''}>同步</button></div>
-      <div class="set-row"><div><div>选择要读取的群</div><div class="desc">首次同步会先询问；这里可重新选择</div></div><button class="btn secondary" id="pick-groups">选群</button></div>
-      <div class="set-row"><div><div>自动同步</div><div class="desc">按间隔在后台自动更新（支持离线读本地库）</div></div><div class="switch ${s.autoSync ? 'on' : ''}" data-toggle="autoSync"></div></div>
-      <div class="set-row"><div><div>自动同步间隔</div></div><select id="sync-interval">
-        ${[15, 30, 60, 180, 360].map((n) => `<option value="${n}" ${Number(s.autoSyncIntervalMin || 30) === n ? 'selected' : ''}>${n >= 60 ? (n / 60) + ' 小时' : n + ' 分钟'}</option>`).join('')}
-      </select></div>
-      <div class="set-row"><div><div>同步撤回</div><div class="desc">源库消失的消息标记为“已撤回”；关闭则保留</div></div><div class="switch ${s.syncRetractions ? 'on' : ''}" data-toggle="syncRetractions"></div></div>
-      <div class="set-row"><div><div>跨账号同群补齐</div><div class="desc">同群号不同账号自动合并缺失消息并升级画质</div></div><div class="switch ${s.experimentalCrossSync !== false ? 'on' : ''}" data-toggle="experimentalCrossSync"></div></div>
-      <div class="set-row"><div><div>调试日志</div><div class="desc">记录耗时、前端错误与崩溃日志，不含聊天内容与密钥</div></div><div class="switch ${s.debugLog === true ? 'on' : ''}" data-toggle="debugLog"></div></div>
-      <!-- 旧版按缓存时间补嵌套聊天记录图与时间范围滑条已注释停用
-      <div class="set-row"><div><div>补嵌套聊天记录图</div><div class="desc">实验性：按缓存修改时间匹配未引用图，可能错读</div></div><div class="switch ${s.inferNestedImages === true ? 'on' : ''}" data-toggle="inferNestedImages"></div></div>
-      -->
+      <div class="set-row"><div><div>选择要读取的会话</div><div class="desc">自由勾选需要归档的群聊与私聊</div></div><button class="btn secondary" id="pick-groups">选群</button></div>
+      <div class="set-row"><div><div>同步策略与自动同步</div><div class="desc">${esc(autoDesc)} · 撤回与跨账号同群补齐</div></div><button class="btn secondary" id="open-sync-sub">设置</button></div>
     </div>
     <div class="log hidden" id="sync-log"></div>
   </div>
 
-  <div class="set-group"><h4>数据与存储</h4>
+  <div class="set-group"><h4>数据与工具</h4>
     <div class="set-card">
-      <div class="set-row"><div><div>私有归档占用</div><div class="desc" id="vault-stats-desc">正在统计…</div></div><span class="hint" id="vault-stats-size">—</span></div>
-      <div class="set-row"><div><div>导出当前会话 (.zip)</div><div class="desc">消息、媒体与画质索引打包，可用于跨设备/跨账号导入</div></div><button class="btn secondary" id="export-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
-      <div class="set-row"><div><div>导出独立 HTML 阅读包</div><div class="desc">生成单个离线 .html（含图片、搜索与深色模式），电脑/手机浏览器直接打开</div></div><button class="btn secondary" id="export-html-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
-      <div class="set-row"><div><div>导入归档包</div><div class="desc">高画质感知合并，不降级已有原图</div></div><button class="btn secondary" id="import-btn">导入</button></div>
-      <div class="set-row"><div><div>永久删除管理</div><div class="desc">当前忽略 ${igCount} 张图片，可随时恢复</div></div><button class="btn secondary" id="ignored-btn">管理</button></div>
-      <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">仅补回 QQ 缺失的图片，自动跳过已有缓存，不删改原图</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
-      <div class="set-row"><div><div>清理 QQ 重复反补缓存</div><div class="desc">精准移除旧版反补产生的重复缓存（保留缺失补回图），回收 QQ 多余占用</div></div><button class="btn secondary" id="dedup-qq-btn">精准清理</button></div>
-      <div class="set-row"><div><div>清理重复归档、旧推断图与孤儿文件</div><div class="desc">合并共享媒体库并去重、优先移除非本机账号重复群档、清理旧推断图与孤儿文件</div></div><button class="btn secondary" id="clean-infer-btn">清理</button></div>
-      <div class="set-row"><div><div>导出调试日志</div><div class="desc">打包环境、同步历史与错误日志为 .zip（单日志上限 300 KB，关闭开关即停记）</div></div><button class="btn secondary" id="debug-export-btn">导出</button></div>
-      <div class="set-row"><div><div>关于群藏</div><div class="desc">项目简介、检查新版本与开源仓库 · v${esc((state.appInfo && state.appInfo.version) || '1.3.3')}</div></div><button class="btn secondary" id="about-btn">查看</button></div>
+      <div class="set-row"><div><div>备份与导出</div><div class="desc">归档包 (.zip) 导入/导出、独立离线 HTML 阅读包</div></div><button class="btn secondary" id="open-export-sub">进入</button></div>
+      <div class="set-row"><div><div>空间整理与忽略管理</div><div class="desc" id="vault-stats-desc">正在统计归档占用…${igCount ? ` · 忽略 ${igCount} 图` : ''}</div></div><button class="btn secondary" id="open-storage-sub">管理</button></div>
+      <div class="set-row"><div><div>QQ 缓存工具</div><div class="desc">缺失图片补回 QQ 缓存、精准清理重复反补副本</div></div><button class="btn secondary" id="open-qqcache-sub">进入</button></div>
+      <div class="set-row"><div><div>调试与诊断</div><div class="desc">调试日志${s.debugLog === true ? '（已开启）' : '（已关闭）'}、导出诊断包与清空历史</div></div><button class="btn secondary" id="open-debug-sub">进入</button></div>
+      <div class="set-row"><div><div>关于群藏</div><div class="desc">项目简介、检查新版本与开源仓库 · v${esc(ver)}</div></div><button class="btn secondary" id="about-btn">查看</button></div>
     </div>
-    <div class="hint" style="margin-top:8px">账号 ${esc(state.active || '—')} · 群 ${esc(state.gid || '—')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 媒体 ${state.mediaItems.length} 项<br>所有媒体均保存在 App 私有目录，系统相册不可见。</div>
+    <div class="hint" style="margin-top:8px">账号 ${esc(state.active || '—')} · 会话 ${esc(state.gid || '—')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 媒体 ${state.mediaItems.length} 项<br>所有媒体均保存在 App 私有共享目录，系统相册不可见。</div>
   </div>`;
-  openSheet('设置', html);
+  openSheet('设置', html, '', 'settings');
   const body = $('#sheet-body');
   apiGet('/api/stats').then((st) => {
     if (!st || !st.ok) return;
-    const d = $('#vault-stats-desc', body), sz = $('#vault-stats-size', body);
-    if (d) d.textContent = `${(st.profiles || []).length} 个账号 · ${st.totalMedia || 0} 个媒体文件`;
-    if (sz) sz.textContent = fmtBytes(st.totalBytes || 0);
+    const d = $('#vault-stats-desc', body);
+    if (d) d.textContent = `已用 ${fmtBytes(st.totalBytes || 0)}（${st.totalMedia || 0} 媒体）${igCount ? ` · 忽略 ${igCount} 图` : ''}`;
   }).catch(() => {});
 
   $('#set-dark-toggle', body).addEventListener('click', (e) => {
@@ -2130,19 +2124,64 @@ async function openSettings() {
   });
   $('#sync-btn', body).addEventListener('click', () => startSyncFlow());
   $('#pick-groups', body).addEventListener('click', () => startSyncFlow(true));
+  $$('[data-theme]', body).forEach((el) => el.addEventListener('click', () => { applyTheme(el.dataset.theme); openSettings(); toast('已切换主题'); }));
+  $('#open-sync-sub', body).addEventListener('click', openSyncSettings);
+  $('#open-export-sub', body).addEventListener('click', openExportSettings);
+  $('#open-storage-sub', body).addEventListener('click', openStorageSettings);
+  $('#open-qqcache-sub', body).addEventListener('click', openQqCacheSettings);
+  $('#open-debug-sub', body).addEventListener('click', openDebugSettings);
+  $('#about-btn', body).addEventListener('click', openAboutSheet);
+}
+
+function openSyncSettings() {
+  const s = state.settings;
+  const html = `
+  <div class="set-group"><h4>后台定时同步</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>自动同步</div><div class="desc">按间隔后台检测 QQ 数据库指纹，有变化时自动增量更新</div></div><div class="switch ${s.autoSync ? 'on' : ''}" data-toggle="autoSync" id="sw-autosync"></div></div>
+      <div class="set-row"><div><div>自动同步间隔</div><div class="desc">开启自动同步后生效</div></div><select id="sync-interval" ${s.autoSync ? '' : 'disabled'}>
+        ${[15, 30, 60, 180, 360].map((n) => `<option value="${n}" ${Number(s.autoSyncIntervalMin || 30) === n ? 'selected' : ''}>${n >= 60 ? (n / 60) + ' 小时' : n + ' 分钟'}</option>`).join('')}
+      </select></div>
+    </div>
+  </div>
+  <div class="set-group"><h4>内容合并策略</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>同步撤回</div><div class="desc">源库消失的消息标记为“已撤回”；关闭则保持原样</div></div><div class="switch ${s.syncRetractions ? 'on' : ''}" data-toggle="syncRetractions"></div></div>
+      <div class="set-row"><div><div>跨账号同群补齐</div><div class="desc">同群号不同账号自动合并缺失消息并升级共享媒体画质</div></div><div class="switch ${s.experimentalCrossSync !== false ? 'on' : ''}" data-toggle="experimentalCrossSync"></div></div>
+    </div>
+  </div>
+  <button class="menu-btn" id="sub-back">返回设置</button>`;
+  openSheet('同步策略与自动同步', html, '', 'settings-sub');
+  const body = $('#sheet-body');
   $$('[data-toggle]', body).forEach((el) => el.addEventListener('click', async () => {
     const key = el.dataset.toggle; el.classList.toggle('on');
-    await saveSettings({ [key]: el.classList.contains('on') });
-    if (key === 'inferNestedImages') openSettings();
+    const val = el.classList.contains('on');
+    await saveSettings({ [key]: val });
+    if (key === 'autoSync') {
+      const sel = $('#sync-interval', body);
+      if (sel) sel.disabled = !val;
+    }
   }));
-  const inferRange = $('#infer-range', body);
-  if (inferRange) {
-    inferRange.addEventListener('input', () => { const lab = $('#infer-range-label', body); if (lab) lab.textContent = inferRangeLabel(parseInt(inferRange.value, 10)); });
-    inferRange.addEventListener('change', () => { saveSettings({ inferNestedRangeHours: parseInt(inferRange.value, 10) || 0 }); });
-  }
   $('#sync-interval', body).addEventListener('change', (e) => saveSettings({ autoSyncIntervalMin: parseInt(e.target.value, 10) }));
-  $$('[data-theme]', body).forEach((el) => el.addEventListener('click', () => { applyTheme(el.dataset.theme); openSettings(); toast('已切换主题'); }));
-  $('#ignored-btn', body).addEventListener('click', openIgnoredManager);
+  $('#sub-back', body).addEventListener('click', openSettings);
+}
+
+function openExportSettings() {
+  const html = `
+  <div class="set-group"><h4>导出当前会话</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>导出归档包 (.zip)</div><div class="desc">打包消息、媒体与画质索引，可用于跨设备或跨账号合并导入</div></div><button class="btn secondary" id="export-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
+      <div class="set-row"><div><div>导出独立 HTML 阅读包</div><div class="desc">生成单文件离线 .html（内嵌图片、搜索与深色模式），浏览器直接打开</div></div><button class="btn secondary" id="export-html-btn" ${state.gid ? '' : 'disabled'}>导出</button></div>
+    </div>
+  </div>
+  <div class="set-group"><h4>导入与跨设备合并</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>导入归档包 (.zip)</div><div class="desc">自动识别本机同群并直接合并，共享媒体池不产生重复副本，且不降级原图</div></div><button class="btn secondary" id="import-btn">导入</button></div>
+    </div>
+  </div>
+  <button class="menu-btn" id="sub-back">返回设置</button>`;
+  openSheet('备份与导出', html, '', 'settings-sub');
+  const body = $('#sheet-body');
   $('#export-btn', body).addEventListener('click', () => {
     if (window.QQVaultBridge && window.QQVaultBridge.exportGroup) window.QQVaultBridge.exportGroup(state.active, state.gid);
     else toast('导出功能在 App 内可用');
@@ -2155,28 +2194,69 @@ async function openSettings() {
     if (window.QQVaultBridge && window.QQVaultBridge.importArchive) window.QQVaultBridge.importArchive();
     else toast('导入功能在 App 内可用');
   });
-  $('#debug-export-btn', body).addEventListener('click', () => {
-    if (window.QQVaultBridge && window.QQVaultBridge.exportDebugLog) window.QQVaultBridge.exportDebugLog();
-    else toast('导出调试日志在 App 内可用');
-  });
-  $('#about-btn', body).addEventListener('click', openAboutSheet);
+  $('#sub-back', body).addEventListener('click', openSettings);
+}
+
+function openStorageSettings() {
+  const igCount = Array.isArray(state.settings.ignoredMedia) ? state.settings.ignoredMedia.length : 0;
+  const html = `
+  <div class="set-group"><h4>存储统计</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>私有归档总占用</div><div class="desc" id="st-desc">正在统计…</div></div><span class="hint" id="st-size">—</span></div>
+      <div class="set-row"><div><div>共享媒体池</div><div class="desc" id="st-shared-desc">所有账号与同群共用单份媒体</div></div><span class="hint" id="st-shared-size">—</span></div>
+    </div>
+  </div>
+  <div class="set-group"><h4>整理与删除管理</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>清理重复归档、旧推断图与孤儿文件</div><div class="desc">合并共享媒体库并去重、优先移除非本机账号重复群档、清除旧推断图与孤儿文件</div></div><button class="btn secondary" id="clean-infer-btn">清理</button></div>
+      <div class="set-row"><div><div>永久删除管理</div><div class="desc">当前忽略 ${igCount} 张图片，可随时移出忽略列表</div></div><button class="btn secondary" id="ignored-btn">管理</button></div>
+    </div>
+  </div>
+  <button class="menu-btn" id="sub-back">返回设置</button>`;
+  openSheet('空间整理与忽略管理', html, '', 'settings-sub');
+  const body = $('#sheet-body');
+  apiGet('/api/stats').then((st) => {
+    if (!st || !st.ok) return;
+    const d = $('#st-desc', body), sz = $('#st-size', body);
+    const sd = $('#st-shared-desc', body), ssz = $('#st-shared-size', body);
+    if (d) d.textContent = `${(st.profiles || []).length} 个账号 · 共 ${st.totalMedia || 0} 个媒体文件`;
+    if (sz) sz.textContent = fmtBytes(st.totalBytes || 0);
+    if (sd) sd.textContent = `${st.sharedMediaCount || 0} 个共享媒体文件`;
+    if (ssz) ssz.textContent = fmtBytes(st.sharedMediaBytes || 0);
+  }).catch(() => {});
+  $('#ignored-btn', body).addEventListener('click', openIgnoredManager);
   $('#clean-infer-btn', body).addEventListener('click', () => {
     const warn = `<div class="set-group"><div class="hint" style="white-space:normal;line-height:1.7">执行以下整理与去重操作：<br>1. 将各账号媒体合并到共享媒体库，自动保留最高画质并删除重复副本；<br>2. 合并不同账号的相同群聊记录，优先保留本机 QQ 账号、移除非本机导入的重复群档；<br>3. 清理历史残留的旧推断图与孤儿文件。</div>
       <button class="menu-btn danger" id="clean-infer-yes">开始清理</button>
       <button class="menu-btn" id="clean-infer-no">取消</button></div>`;
     $('#sheet-title').textContent = '清理重复归档与残留文件';
     $('#sheet-body').innerHTML = warn;
-    $('#clean-infer-no').addEventListener('click', openSettings);
+    $('#clean-infer-no').addEventListener('click', openStorageSettings);
     $('#clean-infer-yes').addEventListener('click', async () => {
       const b = $('#clean-infer-yes'); if (b) { b.disabled = true; b.textContent = '启动中…'; }
       try {
         const r = await apiPost('/api/cleanup-inferred', {});
-        if (!r || !r.ok) { toast('清理失败: ' + ((r && r.error) || '未知错误'), 3200); openSettings(); return; }
-        openSettings();
+        if (!r || !r.ok) { toast('清理失败: ' + ((r && r.error) || '未知错误'), 3200); openStorageSettings(); return; }
+        openStorageSettings();
         if (window.qqvaultWatchTask) window.qqvaultWatchTask();
-      } catch (e) { toast('清理失败: ' + (e.message || e)); openSettings(); }
+      } catch (e) { toast('清理失败: ' + (e.message || e)); openStorageSettings(); }
     });
   });
+  $('#sub-back', body).addEventListener('click', openSettings);
+}
+
+function openQqCacheSettings() {
+  const html = `
+  <div class="set-group"><h4>QQ 本地缓存互操作（实验性）</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">仅把归档中有而 QQ 缺失的图片写回 chatpic，自动跳过大小写与高画质已有缓存，不删改原图</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
+      <div class="set-row"><div><div>清理 QQ 重复反补缓存</div><div class="desc">按归档指纹精准删除旧版反补产生的重复副本（保留 QQ 原生缓存与唯一缺失补回图）</div></div><button class="btn secondary" id="dedup-qq-btn">精准清理</button></div>
+    </div>
+    <div class="hint" style="margin-top:8px">说明：上述操作仅作用于 QQ 的图片缓存目录，不改动 QQ 聊天记录数据库。</div>
+  </div>
+  <button class="menu-btn" id="sub-back">返回设置</button>`;
+  openSheet('QQ 缓存工具', html, '', 'settings-sub');
+  const body = $('#sheet-body');
   $('#reverse-btn', body).addEventListener('click', async () => {
     const b = $('#reverse-btn', body);
     if (b) { b.disabled = true; b.textContent = '启动中…'; }
@@ -2193,17 +2273,55 @@ async function openSettings() {
       <button class="menu-btn" id="dedup-qq-no">取消</button></div>`;
     $('#sheet-title').textContent = '清理 QQ 重复反补缓存';
     $('#sheet-body').innerHTML = warn;
-    $('#dedup-qq-no').addEventListener('click', openSettings);
+    $('#dedup-qq-no').addEventListener('click', openQqCacheSettings);
     $('#dedup-qq-yes').addEventListener('click', async () => {
       const b = $('#dedup-qq-yes'); if (b) { b.disabled = true; b.textContent = '启动中…'; }
       try {
         const r = await apiPost('/api/dedup-qq-cache', {});
-        if (!r || !r.ok) { toast('清理失败: ' + ((r && r.error) || '未知错误'), 3200); openSettings(); return; }
-        openSettings();
+        if (!r || !r.ok) { toast('清理失败: ' + ((r && r.error) || '未知错误'), 3200); openQqCacheSettings(); return; }
+        openQqCacheSettings();
         if (window.qqvaultWatchTask) window.qqvaultWatchTask();
-      } catch (e) { toast('清理失败: ' + (e.message || e)); openSettings(); }
+      } catch (e) { toast('清理失败: ' + (e.message || e)); openQqCacheSettings(); }
     });
   });
+  $('#sub-back', body).addEventListener('click', openSettings);
+}
+
+function openDebugSettings() {
+  const on = state.settings.debugLog === true;
+  const html = `
+  <div class="set-group"><h4>日志采集</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>调试日志开关</div><div class="desc">开启后记录同步历史、导入导出耗时、前端错误与崩溃栈；关闭后立即停写</div></div><div class="switch ${on ? 'on' : ''}" id="dbg-sw"></div></div>
+    </div>
+    <div class="hint" style="margin-top:8px">隐私与体积说明：每个日志文件固定 300 KB 滚动上限，不会长期膨胀；导出时不含聊天正文与数据库密钥，且自动对 UID 脱敏。</div>
+  </div>
+  <div class="set-group"><h4>日志操作</h4>
+    <div class="set-card">
+      <div class="set-row"><div><div>导出调试日志 (.zip)</div><div class="desc">打包设备环境、归档概要与诊断日志</div></div><button class="btn secondary" id="debug-export-btn">导出</button></div>
+      <div class="set-row"><div><div>清空历史调试日志</div><div class="desc">删除已累积的历史日志与崩溃记录</div></div><button class="btn danger" id="debug-clear-btn">清空</button></div>
+    </div>
+  </div>
+  <button class="menu-btn" id="sub-back">返回设置</button>`;
+  openSheet('调试与诊断', html, '', 'settings-sub');
+  const body = $('#sheet-body');
+  $('#dbg-sw', body).addEventListener('click', async (e) => {
+    e.currentTarget.classList.toggle('on');
+    const next = e.currentTarget.classList.contains('on');
+    await saveSettings({ debugLog: next });
+    toast(next ? '已开启调试日志' : '已关闭调试日志');
+  });
+  $('#debug-export-btn', body).addEventListener('click', () => {
+    if (window.QQVaultBridge && window.QQVaultBridge.exportDebugLog) window.QQVaultBridge.exportDebugLog();
+    else toast('导出调试日志在 App 内可用');
+  });
+  $('#debug-clear-btn', body).addEventListener('click', async () => {
+    try {
+      const r = await apiPost('/api/debug-clear', {});
+      toast(r && r.ok ? '历史调试日志已清空' : '清空失败');
+    } catch (e) { toast('清空失败'); }
+  });
+  $('#sub-back', body).addEventListener('click', openSettings);
 }
 
 function openExternalUrl(url) {
@@ -2214,7 +2332,7 @@ function openExternalUrl(url) {
 
 function openAboutSheet() {
   const info = state.appInfo || {};
-  const ver = info.version || '1.3.3';
+  const ver = info.version || '1.3.4';
   const u = state.updateInfo;
   const dl = state.updateDlStatus;
   let updHtml = '';
@@ -2269,7 +2387,7 @@ function openAboutSheet() {
       </div>
     </div>
     <button class="menu-btn" id="about-back">返回设置</button>`;
-  openSheet('关于群藏', html);
+  openSheet('关于群藏', html, '', 'settings-sub');
   const body = $('#sheet-body');
   $('#about-back', body).addEventListener('click', openSettings);
   $('#about-check-btn', body).addEventListener('click', checkVaultUpdate);
@@ -2524,13 +2642,19 @@ window.qqvaultMediaChanged = async function (action, md5) {
 window.qqvaultReload = async function () {
   try {
     await reloadData();
-    if (!$('#sheet').classList.contains('hidden')) openSettings();
+    if (!$('#sheet').classList.contains('hidden')) {
+      const title = $('#sheet-title').textContent;
+      if (title === '空间整理与忽略管理') openStorageSettings();
+      else if (title === '设置') openSettings();
+    }
   } catch (e) { toast('刷新失败: ' + (e.message || e)); }
 };
 
 window.addEventListener('error', function (e) {
+  if (!state.settings || !state.settings.debugLog) return;
   try { fetch('/api/client-log', { method: 'POST', body: '[js error] ' + (e.message || '') + ' @ ' + (e.filename || '') + ':' + (e.lineno || 0) + ':' + (e.colno || 0) }).catch(function () {}); } catch (x) {}
 });
 window.addEventListener('unhandledrejection', function (e) {
+  if (!state.settings || !state.settings.debugLog) return;
   try { const r = e.reason; fetch('/api/client-log', { method: 'POST', body: '[js rejection] ' + ((r && (r.stack || r.message)) || String(r)) }).catch(function () {}); } catch (x) {}
 });

@@ -4,13 +4,8 @@
 
 ## 仓库与访问
 
-- 仓库：`https://github.com/DoomZjw/QQ-Vault`（GitHub，默认分支 `main`，目前私有）。
-- 获取/写入方式任选：
-  1. 仓库所有者在 GitHub → Settings → Collaborators 添加协作者 GitHub 账号，AI 用自己的 GitHub 凭据 clone/提交。
-  2. 给 AI 运行环境一个只限此仓库的 fine-grained PAT（用完撤销）。
-  3. 改为公开仓库或公开镜像（仓库不含 QQ 数据/数据库密钥/签名 keystore；公开前仍建议检查历史里的个人路径或账号信息）。
-  4. AI 就跑在本机时，直接给 `<repo-dir>` 的本地目录；不需要 GitHub 权限。
-- 请勿提交：`vault/`（QQ 数据与聊天内容）、`qqvault.keystore`、本地 APK、`<workspace>` 下的用户文件。`.gitignore` 之外也请自查 `git status`。
+- 仓库：`https://github.com/DoomZjw/QQ-Vault`（GitHub，默认分支 `main`）。
+- 请勿提交：`vault/`（QQ 数据与聊天内容）、`qqvault.keystore`、本地 APK 与任何个人测试数据。`.gitignore` 之外也请自查 `git status`。
 - 多个 AI 并行时各自开分支（例如 `ui/...`、`logic/...`），提交前跑构建与相关测试，更新 `docs/TESTING.md`；合并前由仓库所有者看 diff。
 
 ## 项目是什么
@@ -19,28 +14,25 @@ Android 应用 `com.qqvault.app`：在已 root 的 Android 手机上只读复制
 
 当前 APK 构建约 95KB，不依赖 Gradle；JDK 17 + Android SDK platform/android-29 + build-tools d8/dx 相关工具 + 系统 aapt/v1 + apksigner。
 
-## 构建与安装（这台手机）
+## 构建与安装
 
 ```bash
-cd <repo-dir>
 ANDROID_SDK=/opt/android-sdk bash app/build.sh
 # 产物：app/build/qqvault.apk
 ```
 
-复制到手机存储后（proot 侧可写 `<output-dir>/`），在 Android shell 里安装：
+安装到已 root 的测试机后可用以下 adb/shell 命令快速更新与验证：
 
 ```sh
-cp <output-dir>/群藏.apk /data/local/tmp/qqvault_new.apk
-chmod 644 /data/local/tmp/qqvault_new.apk
-pm install -r /data/local/tmp/qqvault_new.apk
+adb install -r app/build/qqvault.apk
 # 触发一次同步：
-am force-stop com.qqvault.app
-am start -n com.qqvault.app/.MainActivity --ez sync true
+adb shell am force-stop com.qqvault.app
+adb shell am start -n com.qqvault.app/.MainActivity --ez sync true
 ```
 
 - 构建不需要联网；签名 keystore 在本机、不入库；更新安装必须同签名。
-- 目标 SDK 29，只能用 ≤ API 29 的接口（minSdk 按清单，构建脚本用 android-29 平台包）。
-- 需要真机验证时：手机 root（SukiSU）+ QQ 已登录 + 目标群在 QQ 里打开过图片；不同账号/机器路径不同（QQ 数据库路径常量在 `SyncEngine` 顶部，当前验证机 UIN `<test-uin>`，群 `<test-group-id>`）。
+- 目标 SDK 29，只能用 ≤ API 29 的接口（`minSdk 26`，构建脚本用 `android-29` 平台包）。
+- 需要真机验证时：手机已 root + QQ 已登录 + 目标会话在 QQ 中加载过媒体（QQ 数据库路径常量在 `SyncEngine` 顶部）。
 - 运行时产物在 `/data/user/0/com.qqvault.app/files/vault/`：`profiles/<uin>/groups/*.json`、`media/`、`index.json`、`last-sync.log`、`debug/*.log`；不要在改动中删除用户已有 vault。
 
 ## 代码地图
@@ -60,7 +52,7 @@ am start -n com.qqvault.app/.MainActivity --ez sync true
 
 - 通用：`ANDROID_SDK=/opt/android-sdk bash app/build.sh` + `node --check app/assets/web/app.js`。
 - 逻辑：同步后看 `files/vault/last-sync.log` 的耗时/计数/错误；设置 → 导出调试日志 zip 含 `last-sync.log`、`sync-history.log`；嵌套/排除/质量升级等改动最好写 JVM 临时桩测试（stub `android.content.Context`、`android.database.Cursor`、`android.database.sqlite.SQLiteDatabase`、`android.os.Process/Build`，加 org.json 78KB jar），跑完删除 `/tmp` 测试目录。
-- 前端：真机 `input tap/swipe` 操作 + `screencap` 查看；注意 1200x2608 截图预览比例（1.3699）；改完清掉 `<output-dir>/` 下自己的测试截图/tmp。
+- 前端：真机或本地预览验证，改完清理临时测试文件。
 - 不要在输出中记录 QQ 数据库密钥/解密 token；不要外传用户聊天内容；调试日志已明确不含密钥。
 
 ## 已知空缺（可以继续做）

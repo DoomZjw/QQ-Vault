@@ -168,6 +168,14 @@ final class LocalServer {
                 } catch (Exception ignored) {}
                 json(out, 200, "{\"ok\":true}"); return;
             }
+            if ("/api/debug-clear".equals(path)) {
+                JSONObject o = new JSONObject();
+                try {
+                    SyncEngine.deleteTree(new File(SyncEngine.vault(ctx), "debug"));
+                    o.put("ok", true);
+                } catch (Exception e) { o.put("ok", false); o.put("error", e.getMessage() == null ? e.toString() : e.getMessage()); }
+                json(out, 200, o.toString()); return;
+            }
             if ("/api/cleanup-inferred".equals(path)) {
                 JSONObject o = new JSONObject();
                 try {

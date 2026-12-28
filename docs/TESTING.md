@@ -1,6 +1,6 @@
 # 测试与验证记录
 
-环境：Android 16 (SDK 36) / QQ 9.3.5 / SukiSU root；测试群 <test-group-id>（测试群，3 人）。归档约 1166 条消息、1497 张图片（图墙 1038 格，其中多条转发被堆叠）、1474 个媒体文件、21 个视频段（7 个本地有封面）。
+环境：Android 16 (SDK 36) / QQ 9.3.x / root；典型测试群约 1,100+ 条消息、1,400+ 张图片、20+ 个视频段。
 
 ## 真机验证
 
@@ -37,7 +37,7 @@
 - 本地 HTTP 服务鉴权/路径保护/API 测试 11 项通过。
 - 2026-12-25 架构与 UI 升级验证：
   - `node --check app/assets/web/app.js`、`python3 -m py_compile scripts/dev_server.py`、DOM ID / 主题文件完整性校验通过。
-  - `ANDROID_SDK=/opt/android-sdk bash app/build.sh` 构建通过（`qqvault.apk` 约 115KB），同步输出到 `<output-dir>/群藏.apk`。
+  - `ANDROID_SDK=/opt/android-sdk bash app/build.sh` 构建通过（`qqvault.apk`）。
   - JVM 单元测试验证通过：`SyncEngine.indexMedia` 与 `findMediaFile` 正确跳过 `.q`/`.tmp`；`LocalServer.sendFile` 流式传输支持 HTTP `200`/`206 Partial Content`（视频拖动 Range）与 `304 Not Modified`（ETag）。
   - 本轮前端改版（侧边栏、搜索/日期跳转、群成员视图、图墙视频/排序、三套差异化主题与深色模式、忽略列表管理）已完成编译与结构校验，待真机安装点验。
 - 2026-12-27 v1.1.0 升级验证：

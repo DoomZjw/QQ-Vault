@@ -7,7 +7,7 @@ from urllib.parse import urlparse, unquote
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "app", "assets", "web")
 PREVIEW = os.path.join(ROOT, "data", "preview")
-MEDIA = "./data/media-preview"
+MEDIA = os.environ.get("QQVAULT_DEV_MEDIA", os.path.join(ROOT, "data", "media-preview"))
 SETTINGS = os.path.join(PREVIEW, "settings.json")
 
 class Handler(BaseHTTPRequestHandler):
