@@ -179,6 +179,8 @@ window.addEventListener('popstate', () => {
   if (!$('#sheet').classList.contains('hidden')) hideSheetDirect();
 });
 window.qqvaultBack = function () {
+  const tm = $('#task-modal');
+  if (tm && !tm.classList.contains('hidden')) return true;
   if (!$('#menu').classList.contains('hidden')) { closeMenu(); return true; }
   if (!$('#lightbox').classList.contains('hidden')) {
     if (typeof lbState !== 'undefined' && lbState.scale > 1.05) { lbResetZoom(); return true; }
@@ -998,12 +1000,13 @@ function collectMedia() {
     };
     imgs.push(item); all.push(item);
   };
-  const addVid = (s, senderName, ts, msgId, fwdKey, fwdTitle) => {
+  const addVid = (s, senderName, ts, msgId, fwdKey, fwdTitle, stackWarn) => {
     if (s.status !== 'ok' && s.status !== 'thumb') return;
     if (!s.file && !s.thumb) return;
     const item = {
       kind: 'video', md5: s.md5, file: s.file || '', thumb: s.thumb || '', name: s.name || '',
       duration: s.duration || 0, status: s.status, sender: senderName, ts, msgId, fwdKey, fwdTitle,
+      stackWarn: !!stackWarn,
       caption: `${senderName} · 视频 · ${fmtDateTime(ts)}`,
     };
     vids.push(item); all.push(item);
@@ -1011,7 +1014,7 @@ function collectMedia() {
   const walk = (segs, senderName, ts, msgId, fwdKey, fwdTitle, stackWarn) => {
     for (const s of segs || []) {
       if (s.k === 'image') addImg(s, senderName, ts, msgId, fwdKey, fwdTitle, stackWarn, false);
-      else if (s.k === 'video') addVid(s, senderName, ts, msgId, fwdKey, fwdTitle);
+      else if (s.k === 'video') addVid(s, senderName, ts, msgId, fwdKey, fwdTitle, stackWarn);
       else if (s.k === 'forward') {
         const top = !fwdKey;
         const key = fwdKey || `${msgId}:${s.resid || s.title || 'fwd'}`;
@@ -1487,14 +1490,26 @@ function updateLbFav() {
 function groupTiles(list) {
   const map = new Map();
   list.forEach((item, i) => {
-    const key = (item.kind === 'image' && item.fwdKey) ? item.fwdKey : (`single:${item.kind}:${i}`);
+    const key = item.fwdKey ? item.fwdKey : (`single:${item.kind}:${i}`);
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(item);
   });
-  return Array.from(map.entries()).map(([key, items]) => ({ key, imgs: items, fwd: items[0].kind === 'image' && !!items[0].fwdKey, kind: items[0].kind }));
+  return Array.from(map.entries()).map(([key, items]) => {
+    const cover = items.find((x) => x.kind === 'image') || items[0];
+    const videoCount = items.filter((x) => x.kind === 'video').length;
+    return {
+      key,
+      imgs: items,
+      cover,
+      fwd: !!items[0].fwdKey,
+      kind: items.length === 1 ? items[0].kind : (videoCount === items.length ? 'video' : 'mixed'),
+      videoCount,
+      hasVideo: videoCount > 0,
+    };
+  });
 }
 
-function openVideoSheet(vid) {
+function openVideoSheet(vid, backTile) {
   let html = '';
   const canExt = !!(vid.status === 'ok' && vid.file && window.QQVaultBridge && window.QQVaultBridge.openExternalVideo);
   if (vid.status === 'ok' && vid.file) {
@@ -1504,7 +1519,8 @@ function openVideoSheet(vid) {
   }
   html += `<div class="hint" style="margin:10px 0">${esc(vid.sender)} · ${esc(fmtDateTime(vid.ts))}${vid.duration ? ' · ' + fmtDuration(vid.duration) : ''}</div>
     ${canExt ? '<button class="menu-btn" id="vid-ext">用外部播放器观看（兼容 HEVC）</button>' : ''}
-    ${vid.msgId ? '<button class="menu-btn primary" id="vid-locate">定位到聊天消息</button>' : ''}`;
+    ${vid.msgId ? '<button class="menu-btn primary" id="vid-locate">定位到聊天消息</button>' : ''}
+    ${backTile ? '<button class="menu-btn" id="vid-back-stack">返回合并转发</button>' : ''}`;
   openSheet('视频预览', html);
   const body = $('#sheet-body');
   const vEl = $('#sheet-vid', body);
@@ -1521,6 +1537,8 @@ function openVideoSheet(vid) {
   });
   const b = $('#vid-locate', body);
   if (b) b.addEventListener('click', () => locateMessage(vid.msgId));
+  const bs = $('#vid-back-stack', body);
+  if (bs && backTile) bs.addEventListener('click', () => openStackPopup(backTile));
 }
 
 function renderGallery() {
@@ -1564,24 +1582,32 @@ function renderGallery() {
   } else {
     html += `<div class="gal-grid ${state.galleryCols === 4 ? 'cols-4' : ''}">`;
     tiles.forEach((t, i) => {
-      const item = t.imgs[0]; const count = t.imgs.length;
+      const item = t.cover || t.imgs[0]; const count = t.imgs.length;
+      const warn = t.imgs.some((x) => x.stackWarn);
+      const topTag = warn ? '<span class="nested-warn">含嵌套转发</span>' : (t.fwd ? '<span class="fwd-stack-tag">转发</span>' : '');
+      const hasFav = t.imgs.some((x) => favs.has(favKey(x)));
       if (item.kind === 'video') {
         const poster = item.thumb ? mediaUrl(item.thumb) : '';
+        const rightBadge = count > 1
+          ? `<span class="stack-badge">▶ ${count}</span>`
+          : `<span class="vid-badge">${item.status === 'ok' ? (item.duration ? fmtDuration(item.duration) : 'MP4') : '封面'}</span>`;
         html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(item.md5 || '')}" data-msg="${escAttr(item.msgId || '')}">
+          ${topTag}
           ${poster ? `<img loading="lazy" src="${escAttr(poster)}" alt="">` : '<span class="missing-txt">视频</span>'}
           <span class="vid-center">▶</span>
+          ${hasFav ? '<span class="fav-mark">★</span>' : ''}
           <span class="date-tag">${esc(fmtDate(item.ts).slice(5))}</span>
-          <span class="vid-badge">${item.status === 'ok' ? (item.duration ? fmtDuration(item.duration) : 'MP4') : '封面'}</span>
+          ${rightBadge}
         </button>`;
         return;
       }
-      const warn = t.imgs.some((x) => x.stackWarn);
+      const stackLabel = t.hasVideo ? `${count} · ▶` : String(count);
       html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(item.md5 || '')}" data-file="${escAttr(item.file || '')}" data-msg="${escAttr(item.msgId || '')}">
-        ${warn ? '<span class="nested-warn">含嵌套转发</span>' : (t.fwd ? '<span class="fwd-stack-tag">转发</span>' : '')}
+        ${topTag}
         <img loading="lazy" src="${escAttr(mediaUrl(item.file))}" alt="" onerror="this.remove();this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;missing-txt&quot;>加载失败</span>')">
-        ${favs.has(favKey(item)) ? '<span class="fav-mark">★</span>' : ''}
+        ${hasFav ? '<span class="fav-mark">★</span>' : ''}
         <span class="date-tag">${esc(fmtDate(item.ts).slice(5))}</span>
-        ${count > 1 ? `<span class="stack-badge">${count}</span>` : ''}
+        ${count > 1 ? `<span class="stack-badge">${stackLabel}</span>` : ''}
       </button>`;
     });
     html += '</div></div>';
@@ -1613,11 +1639,14 @@ function renderGallery() {
   $$('.gal-cell', view).forEach((cell) => {
     const i = parseInt(cell.dataset.idx, 10); const tile = tiles[i];
     if (!tile) return;
-    if (tile.kind === 'video') {
+    if (tile.imgs.length === 1 && tile.imgs[0].kind === 'video') {
       cell.addEventListener('click', () => openVideoSheet(tile.imgs[0]));
       return;
     }
-    attachLongPress(cell, () => openMediaMenu({ md5: tile.imgs[0].md5, file: tile.imgs[0].file, quality: tile.imgs[0].quality, msgId: tile.imgs[0].msgId }));
+    const lead = tile.cover || tile.imgs[0];
+    if (lead && lead.kind === 'image') {
+      attachLongPress(cell, () => openMediaMenu({ md5: lead.md5, file: lead.file, quality: lead.quality, msgId: lead.msgId }));
+    }
     cell.addEventListener('click', () => {
       if (lpSuppressed()) return;
       if (tile.imgs.length > 1) { openStackPopup(tile); return; }
@@ -1631,23 +1660,51 @@ function renderGallery() {
 function openStackPopup(tile) {
   const imgs = tile.imgs;
   const inferredCount = imgs.filter((x) => x.inferred).length;
+  const vidCount = imgs.filter((x) => x.kind === 'video').length;
+  const imgCount = imgs.length - vidCount;
   const warn = imgs.some((x) => x.stackWarn);
-  const title = (imgs[0].fwdTitle || '聊天记录') + ` · ${imgs.length} 张`;
+  const unit = vidCount === imgs.length ? `${imgs.length} 个视频` : (vidCount > 0 ? `${imgs.length} 项（${imgCount} 图 · ${vidCount} 视频）` : `${imgs.length} 张`);
+  const title = (imgs[0].fwdTitle || '聊天记录') + ` · ${unit}`;
   let html = '';
   if (warn) html += `<div class="hint" style="margin-bottom:8px;background:#ffd84d;color:#000;padding:7px 9px;border-radius:8px">含嵌套转发（可能有误）${inferredCount ? '：带“推断”标记的图片由 QQ 缓存时间推断' : ''}</div>`;
+  else if (vidCount === imgs.length) html += `<div class="hint" style="margin-bottom:8px">同一条合并转发里的视频</div>`;
+  else if (vidCount > 0) html += `<div class="hint" style="margin-bottom:8px">同一条合并转发里的图片与视频</div>`;
   else html += `<div class="hint" style="margin-bottom:8px">同一条合并转发里的图片</div>`;
   html += `<div class="gal-grid">`;
-  imgs.forEach((img, i) => {
-    html += `<button class="gal-cell" data-idx="${i}" data-md5="${escAttr(img.md5 || '')}" data-file="${escAttr(img.file || '')}" data-msg="${escAttr(img.msgId || '')}">${img.inferred ? '<span class="inferred-tag cell-tag">推断</span>' : ''}<img loading="lazy" src="${escAttr(mediaUrl(img.file))}" alt=""><span class="date-tag">${esc(fmtDate(img.ts).slice(5))}</span></button>`;
+  imgs.forEach((it, i) => {
+    if (it.kind === 'video') {
+      const poster = it.thumb ? mediaUrl(it.thumb) : '';
+      html += `<button class="gal-cell" data-idx="${i}" data-kind="video" data-md5="${escAttr(it.md5 || '')}" data-msg="${escAttr(it.msgId || '')}">
+        ${poster ? `<img loading="lazy" src="${escAttr(poster)}" alt="">` : '<span class="missing-txt">视频</span>'}
+        <span class="vid-center">▶</span>
+        <span class="date-tag">${esc(fmtDate(it.ts).slice(5))}</span>
+        <span class="vid-badge">${it.status === 'ok' ? (it.duration ? fmtDuration(it.duration) : 'MP4') : '封面'}</span>
+      </button>`;
+    } else {
+      html += `<button class="gal-cell" data-idx="${i}" data-kind="image" data-md5="${escAttr(it.md5 || '')}" data-file="${escAttr(it.file || '')}" data-msg="${escAttr(it.msgId || '')}">${it.inferred ? '<span class="inferred-tag cell-tag">推断</span>' : ''}<img loading="lazy" src="${escAttr(mediaUrl(it.file))}" alt=""><span class="date-tag">${esc(fmtDate(it.ts).slice(5))}</span></button>`;
+    }
   });
   html += '</div>';
   openSheet(title, html);
   const body = $('#sheet-body');
-  const list = imgs.map((x) => ({ file: x.file, md5: x.md5, msgId: x.msgId, quality: x.quality, caption: x.caption }));
+  const onlyImgs = imgs.filter((x) => x.kind === 'image').map((x) => ({ file: x.file, md5: x.md5, msgId: x.msgId, quality: x.quality, caption: x.caption }));
+  const imgIndexMap = new Map();
+  let ii = 0;
+  imgs.forEach((x, idx) => { if (x.kind === 'image') imgIndexMap.set(idx, ii++); });
   $$('.gal-cell', body).forEach((cell) => {
     const i = parseInt(cell.dataset.idx, 10);
-    attachLongPress(cell, () => openMediaMenu({ md5: imgs[i].md5, file: imgs[i].file, quality: imgs[i].quality, msgId: imgs[i].msgId }));
-    cell.addEventListener('click', () => { if (lpSuppressed()) return; openLightbox(list, i); });
+    const it = imgs[i];
+    if (!it) return;
+    if (it.kind === 'video') {
+      cell.addEventListener('click', () => openVideoSheet(it, tile));
+      return;
+    }
+    attachLongPress(cell, () => openMediaMenu({ md5: it.md5, file: it.file, quality: it.quality, msgId: it.msgId }));
+    cell.addEventListener('click', () => {
+      if (lpSuppressed()) return;
+      const li = imgIndexMap.get(i);
+      openLightbox(onlyImgs, li == null ? 0 : li);
+    });
   });
 }
 
@@ -2053,7 +2110,7 @@ async function openSettings() {
       <div class="set-row"><div><div>补回 QQ 缓存</div><div class="desc">只补缺失不删改，QQ 是否识别不保证</div></div><button class="btn secondary" id="reverse-btn">补缓存</button></div>
       <div class="set-row"><div><div>清理旧推断图与孤儿文件</div><div class="desc">清理历史上残留的推断图与未被归档引用的孤儿媒体文件</div></div><button class="btn secondary" id="clean-infer-btn">清除</button></div>
       <div class="set-row"><div><div>导出调试日志</div><div class="desc">打包环境、同步历史与错误日志为 .zip</div></div><button class="btn secondary" id="debug-export-btn">导出</button></div>
-      <div class="set-row"><div><div>关于群藏</div><div class="desc">项目简介、检查新版本与开源仓库 · v${esc((state.appInfo && state.appInfo.version) || '1.3.0')}</div></div><button class="btn secondary" id="about-btn">查看</button></div>
+      <div class="set-row"><div><div>关于群藏</div><div class="desc">项目简介、检查新版本与开源仓库 · v${esc((state.appInfo && state.appInfo.version) || '1.3.2')}</div></div><button class="btn secondary" id="about-btn">查看</button></div>
     </div>
     <div class="hint" style="margin-top:8px">账号 ${esc(state.active || '—')} · 群 ${esc(state.gid || '—')} · 消息 ${(state.group && state.group.messages || []).length} 条 · 媒体 ${state.mediaItems.length} 项<br>所有媒体均保存在 App 私有目录，系统相册不可见。</div>
   </div>`;
@@ -2138,7 +2195,7 @@ function openExternalUrl(url) {
 
 function openAboutSheet() {
   const info = state.appInfo || {};
-  const ver = info.version || '1.3.0';
+  const ver = info.version || '1.3.2';
   const u = state.updateInfo;
   const dl = state.updateDlStatus;
   let updHtml = '';
@@ -2305,6 +2362,11 @@ async function pollSync() {
 }
 
 async function watchRunningSync() {
+  if (!state._watchingTask) {
+    apiGet('/api/task-status').then((ts) => {
+      if (ts && ts.running && window.qqvaultWatchTask) window.qqvaultWatchTask();
+    }).catch(() => {});
+  }
   if (state._polling || state.syncing || state._discovering) return;
   try {
     const ds = await apiGet('/api/discover-status').catch(() => null);
@@ -2321,6 +2383,58 @@ async function watchRunningSync() {
     }
   } catch (e) {}
 }
+
+function updateTaskModal(st) {
+  const modal = $('#task-modal'); if (!modal) return;
+  const titleEl = $('#task-title'), phaseEl = $('#task-phase'), barEl = $('#task-bar'), fillEl = $('#task-fill'), cntEl = $('#task-count'), bytesEl = $('#task-bytes');
+  if (titleEl) titleEl.textContent = st.title || '正在处理…';
+  if (phaseEl) phaseEl.textContent = st.phase || '准备中…';
+  const total = Number(st.total || 0), done = Number(st.done || 0), bytes = Number(st.bytes || 0);
+  if (total > 0) {
+    const pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+    if (barEl) barEl.classList.remove('indet');
+    if (fillEl) fillEl.style.width = pct + '%';
+    if (cntEl) cntEl.textContent = `${done} / ${total} (${pct}%)`;
+  } else {
+    if (barEl) barEl.classList.add('indet');
+    if (fillEl) fillEl.style.width = '';
+    if (cntEl) cntEl.textContent = done > 0 ? `已处理 ${done} 项` : '处理中…';
+  }
+  if (bytesEl) bytesEl.textContent = bytes > 0 ? fmtBytes(bytes) : '';
+  modal.classList.remove('hidden');
+}
+
+function hideTaskModal() {
+  const modal = $('#task-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+window.qqvaultWatchTask = async function () {
+  if (state._watchingTask) return;
+  state._watchingTask = true;
+  try {
+    for (let i = 0; i < 7200; i++) {
+      const st = await apiGet('/api/task-status').catch(() => null);
+      if (!st) break;
+      if (st.running) {
+        updateTaskModal(st);
+        await new Promise((r) => setTimeout(r, 200));
+        continue;
+      }
+      if (st.total > 0 && !st.error) {
+        updateTaskModal(Object.assign({}, st, { done: st.total, phase: st.summary || '完成' }));
+        await new Promise((r) => setTimeout(r, 220));
+      }
+      hideTaskModal();
+      if (st.error) toast(st.error, 3800);
+      else if (st.summary) toast(st.summary, 2800);
+      return;
+    }
+    hideTaskModal();
+  } finally {
+    state._watchingTask = false;
+  }
+};
 
 async function reloadData() {
   try {

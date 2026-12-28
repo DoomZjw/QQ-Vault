@@ -200,6 +200,11 @@ final class LocalServer {
                 catch (Exception e) { json(out, 200, "{\"running\":false,\"error\":\"status error\"}"); }
                 return;
             }
+            if ("/api/task-status".equals(path)) {
+                try { json(out, 200, SyncEngine.getTaskStatus().toString()); }
+                catch (Exception e) { json(out, 200, "{\"running\":false,\"error\":\"status error\"}"); }
+                return;
+            }
             if ("/api/stats".equals(path)) {
                 JSONObject o = new JSONObject();
                 try { o = SyncEngine.vaultStats(ctx); }

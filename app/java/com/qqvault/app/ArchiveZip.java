@@ -24,6 +24,11 @@ final class ArchiveZip {
     static final String TYPE = "qqvault-group-export";
 
     static void export(Context ctx, String uin, String gid, OutputStream os) throws Exception {
+        export(ctx, uin, gid, os, null);
+    }
+
+    static void export(Context ctx, String uin, String gid, OutputStream os, SyncEngine.ProgressCb cb) throws Exception {
+        if (cb != null) cb.onProgress("正在准备导出清单…", 0, 0, 0);
         File vault = SyncEngine.vault(ctx);
         File prof = new File(vault, "profiles/" + uin);
         JSONObject group = SyncEngine.readJson(new File(prof, "groups/" + gid + ".json"));
@@ -54,30 +59,61 @@ final class ArchiveZip {
         if (mems != null) for (int i = 0; i < mems.length(); i++) { String a = mems.getJSONObject(i).optString("avatar", ""); if (!a.isEmpty()) files.add(a); }
         String gav = "avatars/group_" + gid + ".jpg"; files.add(gav);
 
+        java.util.List<String> validRels = new java.util.ArrayList<>();
+        java.util.List<File> validFiles = new java.util.ArrayList<>();
+        for (String rel : files) {
+            if (rel == null || rel.isEmpty() || rel.contains("..") || rel.startsWith("/")) continue;
+            File f = new File(prof, rel);
+            if (!f.isFile()) continue;
+            validRels.add(rel);
+            validFiles.add(f);
+        }
+
+        int total = validFiles.size();
+        long writtenBytes = 0;
+        if (cb != null) cb.onProgress("正在写入消息数据…", 0, total, 0);
         try (ZipOutputStream z = new ZipOutputStream(os)) {
-            put(z, "manifest.json", manifest.toString());
-            put(z, "profile.json", profile.toString());
-            put(z, "group.json", group.toString());
+            writtenBytes += put(z, "manifest.json", manifest.toString());
+            writtenBytes += put(z, "profile.json", profile.toString());
+            writtenBytes += put(z, "group.json", group.toString());
             JSONObject mi = new JSONObject();
             mi.put("schema", 1); mi.put("files", mediaIndex);
-            put(z, "media-index.json", mi.toString());
+            writtenBytes += put(z, "media-index.json", mi.toString());
             File syncLog = new File(vault, "last-sync.log");
-            if (syncLog.isFile()) put(z, "sync-log.txt", new String(SqlCipherDecrypt.readAll(syncLog), StandardCharsets.UTF_8));
-            for (String rel : files) {
-                if (rel == null || rel.isEmpty() || rel.contains("..") || rel.startsWith("/")) continue;
-                File f = new File(prof, rel);
-                if (!f.isFile()) continue;
+            if (syncLog.isFile()) writtenBytes += put(z, "sync-log.txt", new String(SqlCipherDecrypt.readAll(syncLog), StandardCharsets.UTF_8));
+            byte[] buf = new byte[32768];
+            long lastReportAt = 0;
+            for (int i = 0; i < total; i++) {
+                String rel = validRels.get(i);
+                File f = validFiles.get(i);
                 z.putNextEntry(new ZipEntry(rel));
-                try (FileInputStream fi = new FileInputStream(f)) { byte[] buf = new byte[32768]; int n; while ((n = fi.read(buf)) > 0) z.write(buf, 0, n); }
+                try (FileInputStream fi = new FileInputStream(f)) {
+                    int n;
+                    while ((n = fi.read(buf)) > 0) {
+                        z.write(buf, 0, n);
+                        writtenBytes += n;
+                        if (cb != null && writtenBytes - lastReportAt >= 512 * 1024) {
+                            lastReportAt = writtenBytes;
+                            cb.onProgress("正在打包媒体文件…", i, total, writtenBytes);
+                        }
+                    }
+                }
                 z.closeEntry();
+                if (cb != null && (i + 1 == total || ((i + 1) & 3) == 0 || writtenBytes - lastReportAt >= 256 * 1024)) {
+                    lastReportAt = writtenBytes;
+                    cb.onProgress("正在打包媒体文件…", i + 1, total, writtenBytes);
+                }
             }
         }
+        if (cb != null) cb.onProgress("打包完成", total, total, writtenBytes);
     }
 
-    private static void put(ZipOutputStream z, String name, String text) throws Exception {
+    private static long put(ZipOutputStream z, String name, String text) throws Exception {
+        byte[] b = text.getBytes(StandardCharsets.UTF_8);
         z.putNextEntry(new ZipEntry(name));
-        z.write(text.getBytes(StandardCharsets.UTF_8));
+        z.write(b);
         z.closeEntry();
+        return b.length;
     }
 
     static int qualityRank(String q) {
@@ -242,33 +278,57 @@ final class ArchiveZip {
     }
 
     static JSONObject importFrom(Context ctx, InputStream is) throws Exception {
+        return importFrom(ctx, is, null);
+    }
+
+    static JSONObject importFrom(Context ctx, InputStream is, SyncEngine.ProgressCb cb) throws Exception {
+        if (cb != null) cb.onProgress("正在解压归档包…", 0, 0, 0);
         Map<String, byte[]> entries = new HashMap<>();
         Map<String, File> mediaFiles = new LinkedHashMap<>();
         File tmpDir = new File(ctx.getFilesDir(), "import_tmp");
         deleteTree(tmpDir); tmpDir.mkdirs();
+        int extracted = 0;
+        long extractedBytes = 0;
+        long lastReportBytes = 0;
         try (ZipInputStream z = new ZipInputStream(is)) {
             ZipEntry e;
+            byte[] buf = new byte[32768];
             while ((e = z.getNextEntry()) != null) {
                 if (e.isDirectory()) continue;
                 String name = e.getName();
                 if (name.contains("..") || name.startsWith("/")) continue;
                 if (name.equals("manifest.json") || name.equals("profile.json") || name.equals("group.json") || name.equals("media-index.json")) {
                     ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                    byte[] buf = new byte[32768]; int n;
-                    while ((n = z.read(buf)) > 0) bo.write(buf, 0, n);
+                    int n;
+                    while ((n = z.read(buf)) > 0) { bo.write(buf, 0, n); extractedBytes += n; }
                     entries.put(name, bo.toByteArray());
+                    extracted++;
+                    if (cb != null) cb.onProgress("正在解压归档包…", extracted, 0, extractedBytes);
                 } else if (name.startsWith("media/") || name.startsWith("avatars/")) {
                     String base = name.substring(name.indexOf('/') + 1);
                     if (base.isEmpty() || base.contains("/") || base.contains("..")) continue;
                     File tf = new File(tmpDir, (name.startsWith("media/") ? "m_" : "a_") + base);
                     try (FileOutputStream fo = new FileOutputStream(tf)) {
-                        byte[] buf = new byte[32768]; int n;
-                        while ((n = z.read(buf)) > 0) fo.write(buf, 0, n);
+                        int n;
+                        while ((n = z.read(buf)) > 0) {
+                            fo.write(buf, 0, n);
+                            extractedBytes += n;
+                            if (cb != null && extractedBytes - lastReportBytes >= 512 * 1024) {
+                                lastReportBytes = extractedBytes;
+                                cb.onProgress("正在解压归档包…", extracted, 0, extractedBytes);
+                            }
+                        }
                     }
                     mediaFiles.put(name, tf);
+                    extracted++;
+                    if (cb != null && ((extracted & 3) == 0 || extractedBytes - lastReportBytes >= 256 * 1024)) {
+                        lastReportBytes = extractedBytes;
+                        cb.onProgress("正在解压归档包…", extracted, 0, extractedBytes);
+                    }
                 }
             }
         }
+        if (cb != null) cb.onProgress("正在校验归档元数据…", extracted, 0, extractedBytes);
         if (!entries.containsKey("group.json") || !entries.containsKey("profile.json")) throw new RuntimeException("不是有效的归档包");
         JSONObject manifest = entries.containsKey("manifest.json") ? new JSONObject(new String(entries.get("manifest.json"), StandardCharsets.UTF_8)) : new JSONObject();
         if (manifest.has("type") && !TYPE.equals(manifest.optString("type"))) throw new RuntimeException("不支持的归档包类型");
@@ -310,6 +370,10 @@ final class ArchiveZip {
                 if (!qv.isEmpty()) localQ.put(qf.getName().substring(0, qf.getName().length() - 2), qv);
             } catch (Exception ignored) {}
         }
+        int totalMedia = mediaFiles.size();
+        int doneMedia = 0;
+        long copiedBytes = 0;
+        if (cb != null) cb.onProgress("正在导入媒体文件…", 0, totalMedia, extractedBytes);
         for (Map.Entry<String, File> en : mediaFiles.entrySet()) {
             String name = en.getKey();
             String base = name.substring(name.indexOf('/') + 1);
@@ -321,6 +385,11 @@ final class ArchiveZip {
                         while ((n = fi.read(buf)) > 0) fo.write(buf, 0, n);
                     }
                 }
+                copiedBytes += dst.length();
+                doneMedia++;
+                if (cb != null && (doneMedia == totalMedia || (doneMedia & 7) == 0)) {
+                    cb.onProgress("正在导入媒体文件…", doneMedia, totalMedia, Math.max(extractedBytes, copiedBytes));
+                }
                 continue;
             }
             File dst = new File(mediaDir, base);
@@ -330,16 +399,23 @@ final class ArchiveZip {
                 copyInto(en.getValue(), dst);
                 if (inQ != null && !inQ.isEmpty()) writeSidecar(dst, inQ);
                 if (inQ != null && !inQ.isEmpty()) localQ.put(base, inQ);
+                copiedBytes += dst.length();
             } else if (inRank > qualityRank(localQ.get(base))) {
                 // incoming is a better quality copy: replace (never downgrade an existing better file)
                 copyInto(en.getValue(), dst);
                 writeSidecar(dst, inQ);
                 localQ.put(base, inQ);
+                copiedBytes += dst.length();
             } else {
                 // keep existing file (same or higher quality)
             }
+            doneMedia++;
+            if (cb != null && (doneMedia == totalMedia || (doneMedia & 7) == 0)) {
+                cb.onProgress("正在导入媒体文件…", doneMedia, totalMedia, Math.max(extractedBytes, copiedBytes));
+            }
         }
         deleteTree(tmpDir);
+        if (cb != null) cb.onProgress("正在合并消息记录与索引…", totalMedia, totalMedia, Math.max(extractedBytes, copiedBytes));
         // merge group (deduplicate by server seq for groups so cross-device imports never duplicate messages)
         if (old != null) {
             boolean isC2c = "c2c".equals(group.optString("chatType", old.optString("chatType", "group")));

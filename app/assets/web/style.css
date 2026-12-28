@@ -518,6 +518,18 @@ select{font:inherit;font-size:13px;padding:5px 9px;border-radius:9px;border:1px 
 .vid-ext-chip{display:inline-flex;align-items:center;gap:4px;margin-top:5px;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:500;background:var(--panel-2);color:var(--accent);border:1px solid var(--line)}
 .msg.me .vid-ext-chip{background:rgba(255,255,255,.22);color:inherit;border-color:rgba(255,255,255,.26)}
 .about-desc{font-size:12.5px;line-height:1.65;color:var(--muted);background:var(--panel-2);border-radius:12px;padding:11px 13px;margin:0 0 12px}
+
+/* ---------- task progress modal (export / import / debug) ---------- */
+.task-modal{position:fixed;inset:0;z-index:96;background:rgba(0,0,0,.46);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:24px}
+.task-card{width:min(90vw,360px);background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:18px;padding:18px 18px 16px;box-shadow:var(--shadow-elev)}
+.task-head{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.task-head b{font-size:15.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-spin{width:18px;height:18px;flex:none;border:2.2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:qspin .8s linear infinite}
+.task-phase{font-size:12.5px;color:var(--muted);margin-bottom:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.task-bar{position:relative;height:7px;border-radius:999px;background:rgba(128,128,128,.2);overflow:hidden}
+.task-fill{height:100%;width:0%;border-radius:999px;background:var(--accent);transition:width .18s ease}
+.task-bar.indet .task-fill{width:38%;transition:none;animation:qbar 1.2s ease-in-out infinite}
+.task-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .about-upd-notes{margin:8px 0;padding:8px 10px;border-radius:10px;background:var(--panel);border:1px solid var(--line);font-size:12px;white-space:pre-wrap;max-height:130px;overflow:auto;line-height:1.5;color:var(--text)}
 .upd-prog-bar{height:7px;border-radius:999px;background:var(--line);overflow:hidden;margin:8px 0 6px}
 .upd-prog-fill{height:100%;border-radius:999px;background:var(--accent);width:0%;transition:width .2s ease}

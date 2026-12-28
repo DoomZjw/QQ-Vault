@@ -172,6 +172,21 @@
   <div class="sync-indicator-text"><b id="sync-phase">正在同步…</b><span id="sync-detail"></span></div>
   <div class="sync-progress"><i></i></div>
 </div>
+
+<div id="task-modal" class="task-modal hidden" role="dialog" aria-modal="true" aria-label="任务进度">
+  <div class="task-card">
+    <div class="task-head">
+      <div class="task-spin"></div>
+      <b id="task-title">正在处理…</b>
+    </div>
+    <div class="task-phase" id="task-phase">准备中…</div>
+    <div class="task-bar indet" id="task-bar"><div class="task-fill" id="task-fill"></div></div>
+    <div class="task-meta">
+      <span id="task-count"></span>
+      <span id="task-bytes"></span>
+    </div>
+  </div>
+</div>
 <script src="app.js"></script>
 </body>
 </html>

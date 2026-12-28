@@ -22,12 +22,21 @@ import org.json.JSONObject;
 /** Export a group or private chat into a single self-contained offline HTML reader file. */
 final class HtmlExporter {
     static void export(Context ctx, String uin, String gid, OutputStream rawOut) throws Exception {
+        export(ctx, uin, gid, rawOut, null);
+    }
+
+    static void export(Context ctx, String uin, String gid, OutputStream rawOut, SyncEngine.ProgressCb cb) throws Exception {
         File vault = SyncEngine.vault(ctx);
         File prof = new File(vault, "profiles/" + uin);
-        exportFromDir(prof, gid, rawOut);
+        exportFromDir(prof, gid, rawOut, cb);
     }
 
     static void exportFromDir(File prof, String gid, OutputStream rawOut) throws Exception {
+        exportFromDir(prof, gid, rawOut, null);
+    }
+
+    static void exportFromDir(File prof, String gid, OutputStream rawOut, SyncEngine.ProgressCb cb) throws Exception {
+        if (cb != null) cb.onProgress("正在读取会话消息…", 0, 0, 0);
         JSONObject group = SyncEngine.readJson(new File(prof, "groups/" + gid + ".json"));
         if (group == null) throw new RuntimeException("找不到会话 " + gid);
         String name = group.optString("name", gid);
@@ -50,7 +59,9 @@ final class HtmlExporter {
             JSONObject m = mems.optJSONObject(i);
             if (m != null) { String av = m.optString("avatar", ""); if (!av.isEmpty()) assets.add(av); }
         }
-        for (int i = 0; i < msgs.length(); i++) {
+        int totalMsgs = msgs.length();
+        if (cb != null) cb.onProgress("正在扫描消息与资源…", 0, totalMsgs, 0);
+        for (int i = 0; i < totalMsgs; i++) {
             JSONObject m = msgs.optJSONObject(i); if (m == null) continue;
             JSONObject s = m.optJSONObject("sender");
             if (s != null) { String su = s.optString("uin", ""); if (!su.isEmpty()) assets.add("avatars/" + su + ".jpg"); }
@@ -93,7 +104,11 @@ final class HtmlExporter {
         SimpleDateFormat dfDate = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
         SimpleDateFormat dfTime = new SimpleDateFormat("HH:mm", Locale.US);
         String lastDate = "";
-        for (int i = 0; i < msgs.length(); i++) {
+        if (cb != null) cb.onProgress("正在生成消息内容…", 0, totalMsgs, 0);
+        for (int i = 0; i < totalMsgs; i++) {
+            if (cb != null && ((i + 1) == totalMsgs || ((i + 1) % 100 == 0))) {
+                cb.onProgress("正在生成消息内容…", i + 1, totalMsgs, 0);
+            }
             JSONObject m = msgs.optJSONObject(i); if (m == null) continue;
             long ts = m.optLong("ts", 0);
             String dStr = ts > 0 ? dfDate.format(new Date(ts * 1000L)) : "未知日期";
@@ -138,21 +153,33 @@ final class HtmlExporter {
         w.write("</main><div id=\"lb\"><img id=\"lbi\" alt=\"\"></div>");
 
         // Embedded deduplicated assets dictionary (streamed in chunks to avoid OOM)
-        w.write("<script>window.__M={};\n");
-        w.flush();
-        byte[] rawBuf = new byte[18 * 1024]; // exact multiple of 3 for clean chunked base64!
-        Base64.Encoder b64 = Base64.getEncoder();
+        java.util.List<String> embedRels = new java.util.ArrayList<>();
+        java.util.List<File> embedFiles = new java.util.ArrayList<>();
         for (String rel : assets) {
             if (rel == null || rel.isEmpty() || rel.contains("..") || rel.startsWith("/")) continue;
             File f = new File(prof, rel);
             if (!f.isFile() || f.length() == 0 || f.length() > 25L * 1024 * 1024) continue;
+            if (!mimeOf(f.getName()).startsWith("image/")) continue;
+            embedRels.add(rel);
+            embedFiles.add(f);
+        }
+        int totalAssets = embedFiles.size();
+        long assetBytes = 0;
+        if (cb != null) cb.onProgress("正在内嵌图片资源…", 0, totalAssets, 0);
+        w.write("<script>window.__M={};\n");
+        w.flush();
+        byte[] rawBuf = new byte[18 * 1024]; // exact multiple of 3 for clean chunked base64!
+        Base64.Encoder b64 = Base64.getEncoder();
+        for (int idx = 0; idx < totalAssets; idx++) {
+            String rel = embedRels.get(idx);
+            File f = embedFiles.get(idx);
             String mime = mimeOf(f.getName());
-            if (!mime.startsWith("image/")) continue;
             w.write("window.__M["); w.write(JSONObject.quote(rel)); w.write("]=\"data:");
             w.write(mime); w.write(";base64,");
             try (FileInputStream fi = new FileInputStream(f)) {
                 int n;
                 while ((n = fi.read(rawBuf)) > 0) {
+                    assetBytes += n;
                     if (n == rawBuf.length) {
                         w.write(b64.encodeToString(rawBuf));
                     } else {
@@ -163,6 +190,9 @@ final class HtmlExporter {
                 }
             }
             w.write("\";\n");
+            if (cb != null && (idx + 1 == totalAssets || ((idx + 1) & 3) == 0)) {
+                cb.onProgress("正在内嵌图片资源…", idx + 1, totalAssets, assetBytes);
+            }
         }
         w.write("const M=window.__M;\n");
         w.write("document.querySelectorAll('[data-av]').forEach(el=>{const u=M[el.dataset.av];if(u){const i=document.createElement('img');i.src=u;el.textContent='';el.appendChild(i);}});\n");

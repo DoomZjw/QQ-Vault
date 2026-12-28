@@ -99,6 +99,7 @@ public final class MainActivity extends Activity {
     private final class Bridge {
         @JavascriptInterface public void exportGroup(String uin, String gid) {
             runOnUiThread(() -> {
+                if (SyncEngine.TASK_RUNNING.get()) { toast("已有导入/导出任务正在进行"); return; }
                 try {
                     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -112,6 +113,7 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public void exportHtml(String uin, String gid) {
             runOnUiThread(() -> {
+                if (SyncEngine.TASK_RUNNING.get()) { toast("已有导入/导出任务正在进行"); return; }
                 try {
                     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -205,6 +207,7 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void exportDebugLog() {
             runOnUiThread(() -> {
+                if (SyncEngine.TASK_RUNNING.get()) { toast("已有导入/导出任务正在进行"); return; }
                 try {
                     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -219,6 +222,7 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void importArchive() {
             runOnUiThread(() -> {
+                if (SyncEngine.TASK_RUNNING.get()) { toast("已有导入/导出任务正在进行"); return; }
                 try {
                     Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -250,48 +254,75 @@ public final class MainActivity extends Activity {
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
+    private void notifyWatchTask() {
+        runOnUiThread(() -> {
+            if (web != null) web.evaluateJavascript("window.qqvaultWatchTask && window.qqvaultWatchTask()", null);
+        });
+    }
+
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         if (req == REQ_DEBUG) {
             pendingDebug = false;
+            SyncEngine.beginTask("debug", "导出调试日志", "正在收集环境与日志…");
+            notifyWatchTask();
             new Thread(() -> {
                 try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                     if (os == null) throw new RuntimeException("无法写入");
-                    DebugReport.write(MainActivity.this, os);
-                    runOnUiThread(() -> toast("调试日志已导出"));
-                } catch (Exception e) { runOnUiThread(() -> toast("导出调试日志失败: " + e.getMessage())); }
+                    DebugReport.write(MainActivity.this, os, SyncEngine::updateTask);
+                    SyncEngine.endTask(MainActivity.this, "调试日志已导出", null);
+                } catch (Exception e) {
+                    String err = e.getMessage() == null ? e.toString() : e.getMessage();
+                    SyncEngine.endTask(MainActivity.this, "", "导出调试日志失败: " + err);
+                }
             }, "qqv-debug").start();
         } else if (req == REQ_EXPORT) {
             final String uin = pendingExportUin, gid = pendingExportGid;
+            SyncEngine.beginTask("export", "导出归档包 (.zip)", "正在准备导出清单…");
+            notifyWatchTask();
             new Thread(() -> {
                 try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                     if (os == null) throw new RuntimeException("无法写入");
-                    ArchiveZip.export(MainActivity.this, uin, gid, os);
-                    runOnUiThread(() -> toast("导出完成"));
-                } catch (Exception e) { runOnUiThread(() -> toast("导出失败: " + e.getMessage())); }
+                    ArchiveZip.export(MainActivity.this, uin, gid, os, SyncEngine::updateTask);
+                    SyncEngine.endTask(MainActivity.this, "归档包导出完成", null);
+                } catch (Exception e) {
+                    String err = e.getMessage() == null ? e.toString() : e.getMessage();
+                    SyncEngine.endTask(MainActivity.this, "", "导出失败: " + err);
+                }
             }, "qqv-export").start();
         } else if (req == REQ_HTML) {
             final String uin = pendingExportUin, gid = pendingExportGid;
-            toast("正在生成离线 HTML 阅读包…");
+            SyncEngine.beginTask("html", "导出离线阅读包 (.html)", "正在读取会话消息…");
+            notifyWatchTask();
             new Thread(() -> {
                 try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                     if (os == null) throw new RuntimeException("无法写入");
-                    HtmlExporter.export(MainActivity.this, uin, gid, os);
-                    runOnUiThread(() -> toast("独立 HTML 导出完成"));
-                } catch (Exception e) { runOnUiThread(() -> toast("导出 HTML 失败: " + e.getMessage())); }
+                    HtmlExporter.export(MainActivity.this, uin, gid, os, SyncEngine::updateTask);
+                    SyncEngine.endTask(MainActivity.this, "离线 HTML 导出完成", null);
+                } catch (Exception e) {
+                    String err = e.getMessage() == null ? e.toString() : e.getMessage();
+                    SyncEngine.endTask(MainActivity.this, "", "导出 HTML 失败: " + err);
+                }
             }, "qqv-html").start();
         } else if (req == REQ_IMPORT) {
+            pendingImport = false;
+            SyncEngine.beginTask("import", "导入归档包 (.zip)", "正在解压归档包…");
+            notifyWatchTask();
             new Thread(() -> {
                 try (InputStream is = getContentResolver().openInputStream(uri)) {
                     if (is == null) throw new RuntimeException("无法读取");
-                    ArchiveZip.importFrom(MainActivity.this, is);
+                    JSONObject m = ArchiveZip.importFrom(MainActivity.this, is, SyncEngine::updateTask);
+                    int mc = m == null ? 0 : m.optInt("messageCount", 0);
+                    SyncEngine.endTask(MainActivity.this, mc > 0 ? ("导入完成（" + mc + " 条消息）") : "导入完成", null);
                     runOnUiThread(() -> {
-                        toast("导入完成");
-                        web.evaluateJavascript("window.qqvaultReload && window.qqvaultReload()", null);
+                        if (web != null) web.evaluateJavascript("window.qqvaultReload && window.qqvaultReload()", null);
                     });
-                } catch (Exception e) { runOnUiThread(() -> toast("导入失败: " + e.getMessage())); }
+                } catch (Exception e) {
+                    String err = e.getMessage() == null ? e.toString() : e.getMessage();
+                    SyncEngine.endTask(MainActivity.this, "", "导入失败: " + err);
+                }
             }, "qqv-import").start();
         }
     }

@@ -9,7 +9,7 @@ OUT="$APP/build"
 rm -rf "$OUT"; mkdir -p "$OUT/gen/com/qqvault/app" "$OUT/classes" "$OUT/dex"
 # Distro aapt (v1) is used because SDK aapt2 here is x86_64; Android 29 platform jar is the newest
 # resource table it can parse. All APIs used by the app are <= 29; targetSdk=29 is fine for sideloading.
-aapt package -f -m -J "$OUT/gen" -M "$APP/AndroidManifest.xml" -S "$APP/res" -A "$APP/assets" -I "$PLAT" -F "$OUT/base.apk" --min-sdk-version 26 --target-sdk-version 29 --version-code 9 --version-name 1.3.1
+aapt package -f -m -J "$OUT/gen" -M "$APP/AndroidManifest.xml" -S "$APP/res" -A "$APP/assets" -I "$PLAT" -F "$OUT/base.apk" --min-sdk-version 26 --target-sdk-version 29 --version-code 10 --version-name 1.3.2
 find "$APP/java" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac --release 8 -encoding UTF-8 -cp "$PLAT" -d "$OUT/classes" @"$OUT/sources.txt"
 jar cf "$OUT/app.jar" -C "$OUT/classes" .

@@ -2,11 +2,13 @@ package com.qqvault.app;
 
 import android.content.Context;
 import android.os.Process;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -22,7 +24,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -50,6 +56,62 @@ final class SyncEngine {
     private static volatile String cachedPlainKey = "";
     private static volatile long cachedPlainAt = 0;
     private static volatile Identity cachedIdentity = null;
+
+    // Unified background task progress for zip export / HTML export / zip import / debug zip export
+    static final AtomicBoolean TASK_RUNNING = new AtomicBoolean(false);
+    static volatile String taskKind = "";
+    static volatile String taskTitle = "";
+    static volatile String taskPhase = "";
+    static volatile int taskDone = 0;
+    static volatile int taskTotal = 0;
+    static volatile long taskBytes = 0;
+    static volatile String taskError = null;
+    static volatile String taskSummary = "";
+    static volatile long taskT0 = 0;
+
+    interface ProgressCb {
+        void onProgress(String phase, int done, int total, long bytes);
+    }
+
+    static void beginTask(String kind, String title, String phaseText) {
+        taskKind = kind; taskTitle = title; taskPhase = phaseText;
+        taskDone = 0; taskTotal = 0; taskBytes = 0;
+        taskError = null; taskSummary = ""; taskT0 = System.currentTimeMillis();
+        TASK_RUNNING.set(true);
+    }
+
+    static void updateTask(String phaseText, int done, int total, long bytes) {
+        if (phaseText != null) taskPhase = phaseText;
+        taskDone = done; taskTotal = total; taskBytes = bytes;
+    }
+
+    static void endTask(Context ctx, String summary, String error) {
+        long ms = taskT0 > 0 ? (System.currentTimeMillis() - taskT0) : 0;
+        taskSummary = summary == null ? "" : summary;
+        taskError = error;
+        taskPhase = error != null ? "失败" : "完成";
+        TASK_RUNNING.set(false);
+        try {
+            String ts = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new java.util.Date());
+            String line = ts + " kind=" + taskKind + " ms=" + ms + " done=" + taskDone + "/" + taskTotal
+                    + " bytes=" + taskBytes + " summary=" + taskSummary + " error=" + (error == null ? "null" : error) + "\n";
+            appendDebugLog(ctx, "debug/task-history.log", line);
+        } catch (Exception ignored) {}
+    }
+
+    static JSONObject getTaskStatus() throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("running", TASK_RUNNING.get());
+        o.put("kind", taskKind == null ? "" : taskKind);
+        o.put("title", taskTitle == null ? "" : taskTitle);
+        o.put("phase", taskPhase == null ? "" : taskPhase);
+        o.put("done", taskDone);
+        o.put("total", taskTotal);
+        o.put("bytes", taskBytes);
+        o.put("summary", taskSummary == null ? "" : taskSummary);
+        o.put("error", taskError == null ? JSONObject.NULL : taskError);
+        return o;
+    }
 
     static File vault(Context c) { return new File(c.getFilesDir(), "vault"); }
     static File settingsFile(Context c) { return new File(vault(c), "settings.json"); }
@@ -688,92 +750,136 @@ final class SyncEngine {
         File avDir = new File(profDir, "avatars"); avDir.mkdirs();
         File groupsDir = new File(profDir, "groups"); groupsDir.mkdirs();
 
-        // media copy script
-        phase = "归档媒体";
+        // Fast media copy script: single-probe $M root, 1 cp fork per file, single batch chown/chmod at end, live progress stream!
+        phase = "准备归档媒体…";
+        long tMedia0 = System.currentTimeMillis();
         File sh2 = new File(scripts, "sync_media.sh");
-        File doneFile = new File(sync, "media_done.tsv");
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder(65536);
         sb.append("#!/system/bin/sh\n");
         sb.append("V=").append(shEscape(profDir.getAbsolutePath())).append("\n");
-        sb.append("DONE=").append(shEscape(doneFile.getAbsolutePath())).append("\n");
-        sb.append(": > \"$DONE\"\n");
-        sb.append("copy_one() {\n  dest=\"$V/media/$1\"; md5=\"$2\"; shift 2\n  oldq=\"\"; oldrank=0\n");
-        sb.append("  if [ -s \"$dest\" ]; then if [ -f \"$dest.q\" ]; then oldq=$(cat \"$dest.q\" 2>/dev/null); case \"$oldq\" in raw|video) oldrank=3;; img) oldrank=2;; thumb) oldrank=1;; *) oldrank=0;; esac; fi; fi\n");
-        sb.append("  if [ \"$oldrank\" -ge 3 ]; then echo \"$md5\t$oldq\texists\" >> \"$DONE\"; return; fi\n");
-        sb.append("  bestq=\"\"; bestp=\"\"\n  while [ $# -ge 2 ]; do q=\"$1\"; p=\"$2\"; shift 2; case \"$q\" in raw|video) r=3;; img) r=2;; thumb) r=1;; *) r=0;; esac; if [ \"$r\" -gt \"$oldrank\" ] && [ -f \"$p\" ]; then bestq=\"$q\"; bestp=\"$p\"; break; fi; done\n");
-        sb.append("  if [ -z \"$bestp\" ]; then if [ -s \"$dest\" ] && [ -n \"$oldq\" ]; then echo \"$md5\t$oldq\texists\" >> \"$DONE\"; fi; return; fi\n");
-        sb.append("  if [ -s \"$dest\" ] && [ -z \"$oldq\" ]; then\n    ds=$(stat -c %s \"$dest\" 2>/dev/null || echo 0); bs=$(stat -c %s \"$bestp\" 2>/dev/null || echo 0)\n    if [ \"$ds\" -ge \"$bs\" ] && [ \"$bs\" -gt 0 ]; then echo \"$bestq\" > \"$dest.q\"; echo \"$md5\t$bestq\texists\" >> \"$DONE\"; return; fi\n  fi\n");
-        sb.append("  cp -f \"$bestp\" \"$dest.tmp\" && mv -f \"$dest.tmp\" \"$dest\" || return\n");
-        sb.append("  chown ").append(appUid).append(":").append(appUid).append(" \"$dest\" 2>/dev/null; chmod 644 \"$dest\"\n");
-        sb.append("  echo \"$bestq\" > \"$dest.q\"\n");
-        sb.append("  echo \"$md5\t$bestq\t$bestp\" >> \"$DONE\"\n}\n");
+        sb.append("M=").append(shEscape(QQ_MEDIA)).append("\n");
+        sb.append("[ -d \"$M\" ] || M='/sdcard/Android/data/com.tencent.mobileqq/Tencent/MobileQQ'\n");
+        sb.append("copy_one() {\n");
+        sb.append("  dest=\"$V/media/$1\"; md5=\"$2\"; oldrank=\"$3\"; oldq=\"$4\"; shift 4\n");
+        sb.append("  bestq=\"\"; bestp=\"\"\n");
+        sb.append("  while [ $# -ge 2 ]; do\n");
+        sb.append("    q=\"$1\"; p=\"$2\"; shift 2\n");
+        sb.append("    case \"$q\" in raw|video) r=3;; img) r=2;; thumb) r=1;; *) r=0;; esac\n");
+        sb.append("    if [ \"$r\" -gt \"$oldrank\" ] && [ -f \"$p\" ]; then bestq=\"$q\"; bestp=\"$p\"; break; fi\n");
+        sb.append("  done\n");
+        sb.append("  if [ -z \"$bestp\" ]; then\n");
+        sb.append("    if [ -n \"$oldq\" ]; then printf 'EX\\t%s\\t%s\\n' \"$md5\" \"$oldq\"; else printf 'MISS\\t%s\\n' \"$md5\"; fi\n");
+        sb.append("    return\n");
+        sb.append("  fi\n");
+        sb.append("  if cp -f -- \"$bestp\" \"$dest\" 2>/dev/null; then\n");
+        sb.append("    printf '%s' \"$bestq\" > \"$dest.q\"\n");
+        sb.append("    printf 'CP\\t%s\\t%s\\n' \"$md5\" \"$bestq\"\n");
+        sb.append("  else\n");
+        sb.append("    printf 'MISS\\t%s\\n' \"$md5\"\n");
+        sb.append("  fi\n");
+        sb.append("}\n");
+
         Map<String, String> preQuality = new HashMap<>();
-        int skippedBest = 0;
+        int skippedBest = 0, jobCount = 0;
+        String mediaPrefix = QQ_MEDIA + "/";
         for (QqParser.MediaRef r : res.media.values()) {
             if (ignoredMedia.contains(r.md5)) continue;
             if (!r.video) {
                 String destName = r.md5 + "." + r.ext;
                 File destFile = new File(mediaDir, destName);
-                String known = destFile.isFile() ? readSidecarQuality(mediaDir, destName) : null;
+                String known = destFile.isFile() && destFile.length() > 0 ? readSidecarQuality(mediaDir, destName) : null;
                 if ("raw".equals(known)) { preQuality.put(r.md5, "raw"); skippedBest++; continue; }
-                sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5));
-                for (String[] src : r.sources) appendSourceVariants(sb, src[0], src[1]);
-                sb.append("\n");
+                int oldrank = "img".equals(known) ? 2 : ("thumb".equals(known) ? 1 : 0);
+                sb.append("copy_one ").append(shEscape(destName)).append(' ').append(shEscape(r.md5)).append(' ').append(oldrank).append(' ').append(shEscape(known == null ? "" : known));
+                for (String[] src : r.sources) {
+                    String sp = src[1];
+                    sb.append(' ').append(src[0]).append(' ');
+                    if (sp.startsWith(mediaPrefix)) sb.append("\"$M/").append(sp.substring(mediaPrefix.length()).replace("\"", "\\\"")).append('"');
+                    else sb.append(shEscape(sp));
+                }
+                sb.append('\n');
+                jobCount++;
             } else {
                 String destName = r.md5 + ".mp4";
                 File destFile = new File(mediaDir, destName);
-                String knownV = destFile.isFile() ? readSidecarQuality(mediaDir, destName) : null;
+                String knownV = destFile.isFile() && destFile.length() > 0 ? readSidecarQuality(mediaDir, destName) : null;
                 if (!"video".equals(knownV)) {
-                    sb.append("copy_one ").append(shEscape(destName)).append(" ").append(shEscape(r.md5));
-                    if (!r.sources.isEmpty()) appendSourceVariants(sb, "video", r.sources.get(0)[1]);
-                    sb.append("\n");
-                } else skippedBest++;
+                    sb.append("copy_one ").append(shEscape(destName)).append(' ').append(shEscape(r.md5)).append(" 0 ''");
+                    if (!r.sources.isEmpty()) {
+                        String sp = r.sources.get(0)[1];
+                        sb.append(" video ");
+                        if (sp.startsWith(mediaPrefix)) sb.append("\"$M/").append(sp.substring(mediaPrefix.length()).replace("\"", "\\\"")).append('"');
+                        else sb.append(shEscape(sp));
+                    }
+                    sb.append('\n');
+                    jobCount++;
+                } else { preQuality.put(r.md5, "video"); skippedBest++; }
                 String thumbDest = r.md5 + "_thumb.png";
                 File thumbFile = new File(mediaDir, thumbDest);
-                String knownT = thumbFile.isFile() ? readSidecarQuality(mediaDir, thumbDest) : null;
+                String knownT = thumbFile.isFile() && thumbFile.length() > 0 ? readSidecarQuality(mediaDir, thumbDest) : null;
                 if (knownT == null) {
-                    sb.append("copy_one ").append(shEscape(thumbDest)).append(" ").append(shEscape(r.md5 + "_thumb"));
-                    if (r.sources.size() > 1) appendSourceVariants(sb, "thumb", r.sources.get(1)[1]);
-                    sb.append("\n");
-                } else skippedBest++;
+                    sb.append("copy_one ").append(shEscape(thumbDest)).append(' ').append(shEscape(r.md5 + "_thumb")).append(" 0 ''");
+                    if (r.sources.size() > 1) {
+                        String sp = r.sources.get(1)[1];
+                        sb.append(" thumb ");
+                        if (sp.startsWith(mediaPrefix)) sb.append("\"$M/").append(sp.substring(mediaPrefix.length()).replace("\"", "\\\"")).append('"');
+                        else sb.append(shEscape(sp));
+                    }
+                    sb.append('\n');
+                    jobCount++;
+                } else { preQuality.put(r.md5 + "_thumb", knownT); skippedBest++; }
             }
         }
-        dlog("媒体检查: 已有最佳质量跳过 " + skippedBest + " 个，待检查/复制 " + (res.media.size() - skippedBest) + " 个");
+        sb.append("chown -R ").append(appUid).append(':').append(appUid).append(" \"$V/media\" 2>/dev/null || true\n");
+        sb.append("chmod -R u+rwX,go+rX \"$V/media\" 2>/dev/null || true\n");
         sb.append("restorecon -R \"$V/media\" 2>/dev/null || true\n");
         sb.append("echo MEDIA_DONE\n");
         writeText(sh2, sb.toString());
-        phase = "复制媒体文件（可能有原图升级）";
-        log("媒体脚本 " + sb.length() + " 字节");
-        String out2 = runRoot(sh2.getAbsolutePath(), filesDir);
-        for (String ln : out2.split("\n")) { String t = ln.trim(); if (!t.isEmpty() && !"MEDIA_DONE".equals(t)) log("媒体输出: " + t); }
-        log("媒体归档: " + (out2.contains("MEDIA_DONE") ? "OK" : out2.trim()));
 
-        // quality map
-        Map<String, String> quality = new HashMap<>();
-        if (doneFile.exists()) {
-            for (String line : new String(SqlCipherDecrypt.readAll(doneFile), StandardCharsets.UTF_8).split("\n")) {
-                String[] p = line.split("\t");
-                if (p.length >= 2) quality.put(p[0], p[1]);
+        Map<String, String> quality = new HashMap<>(preQuality);
+        int mediaCopied = 0, mediaKept = 0, mediaMissed = 0, mediaProc = 0;
+        boolean sawMediaDone = false;
+        if (jobCount > 0) {
+            phase = "归档媒体 (0 / " + jobCount + ")";
+            log("开始媒体归档: 跳过已有最佳 " + skippedBest + " 项，待检查 " + jobCount + " 项 (脚本 " + fmtSize(sb.length()) + ")");
+            java.lang.Process mp = startRootCmd("sh " + shEscape(sh2.getAbsolutePath()));
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(mp.getInputStream(), StandardCharsets.UTF_8), 32768)) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.equals("MEDIA_DONE")) { sawMediaDone = true; continue; }
+                    if (line.startsWith("CP\t")) {
+                        String[] p = line.split("\t");
+                        if (p.length >= 3) quality.put(p[1], p[2]);
+                        mediaCopied++; mediaProc++;
+                    } else if (line.startsWith("EX\t")) {
+                        String[] p = line.split("\t");
+                        if (p.length >= 3) quality.put(p[1], p[2]);
+                        mediaKept++; mediaProc++;
+                    } else if (line.startsWith("MISS\t")) {
+                        mediaMissed++; mediaProc++;
+                    }
+                    if ((mediaProc & 31) == 0 || mediaProc == jobCount) {
+                        phase = "归档媒体 (" + mediaProc + " / " + jobCount + " · 新存 " + mediaCopied + ")";
+                    }
+                }
+            } finally {
+                try { mp.destroy(); } catch (Exception ignored) {}
             }
+            mp.waitFor();
+        } else {
+            sawMediaDone = true;
+            log("所有媒体均已是最佳画质，跳过复制 (" + skippedBest + " 项)");
         }
-        for (Map.Entry<String, String> e : preQuality.entrySet()) if (!quality.containsKey(e.getKey())) quality.put(e.getKey(), e.getValue());
-        File[] mf = mediaDir.listFiles();
-        log("媒体完成表 " + quality.size() + " 条, 媒体目录文件数 " + (mf == null ? 0 : mf.length));
-        int qRaw = 0, qImg = 0, qThumb = 0, qOther = 0;
-        for (String qv : quality.values()) { if ("raw".equals(qv) || "video".equals(qv)) qRaw++; else if ("img".equals(qv)) qImg++; else if ("thumb".equals(qv)) qThumb++; else qOther++; }
-        dlog("DEBUG 媒体质量: raw/video=" + qRaw + ", img=" + qImg + ", thumb=" + qThumb + ", other=" + qOther);
-
-        // avatars (best-effort)
-        phase = "头像";
-        Set<String> uins = new HashSet<>();
-        for (int gi = 0; gi < res.groups.length(); gi++) {
-            // members will be read from group files later; collect from parser result below
-        }
-        // build groups from parser result: we need full group JSONs; QqParser only returns summaries + media.
-        // Re-run parse to get full groups is wasteful; instead QqParser.parse stores full groups? Adjust: parse returns groups too.
-        // (Result.groups is summaries; full group data is produced in QqParser.parseGroupsJson below.)
+        long tMediaMs = System.currentTimeMillis() - tMedia0;
+        int qRaw = 0, qImg = 0, qThumb = 0;
+        for (String qv : quality.values()) { if ("raw".equals(qv) || "video".equals(qv)) qRaw++; else if ("img".equals(qv)) qImg++; else if ("thumb".equals(qv)) qThumb++; }
+        log("媒体归档" + (sawMediaDone ? "完成" : "异常结束") + " (" + tMediaMs + "ms): 新复制 " + mediaCopied
+                + ", 沿用 " + (mediaKept + skippedBest) + ", QQ未缓存 " + mediaMissed
+                + " | 画质 raw/video=" + qRaw + ", img=" + qImg + ", thumb=" + qThumb);
 
         // write groups
+        long tWrite0 = System.currentTimeMillis();
+        Set<String> uins = new HashSet<>();
         phase = "写入归档";
         JSONArray summaries = res.groups;
         Map<String, JSONObject> groupMap = new LinkedHashMap<>();
@@ -908,22 +1014,47 @@ final class SyncEngine {
         for (int i = 0; i < res.fullGroups.length(); i++) {
             try { collectSenders(res.fullGroups.getJSONObject(i).getJSONArray("messages"), uins); } catch (Exception ignored) {}
         }
-        // avatars best effort (group avatars & self avatar always check If-Modified-Since so avatar changes sync immediately!)
+        log("写入归档 JSON 完成 (" + (System.currentTimeMillis() - tWrite0) + "ms)");
+
+        // 8-thread parallel avatar download with live progress (replaces slow sequential loop!)
+        long tAv0 = System.currentTimeMillis();
         try {
             File avatars = new File(profDir, "avatars"); avatars.mkdirs();
-            for (String u : uins) download("https://q1.qlogo.cn/g?b=qq&nk=" + u + "&s=640", new File(avatars, u + ".jpg"), false);
-            download("https://q1.qlogo.cn/g?b=qq&nk=" + id.uin + "&s=640", new File(avatars, id.uin + ".jpg"), true);
+            List<Object[]> avJobs = new ArrayList<>(); // {url, File, Boolean refresh}
+            Set<String> seenAv = new HashSet<>();
+            for (String u : uins) {
+                if (u == null || u.isEmpty() || !seenAv.add("u:" + u)) continue;
+                File df = new File(avatars, u + ".jpg");
+                if (df.isFile() && df.length() > 0) continue;
+                avJobs.add(new Object[]{"https://q1.qlogo.cn/g?b=qq&nk=" + u + "&s=640", df, Boolean.FALSE});
+            }
+            avJobs.add(new Object[]{"https://q1.qlogo.cn/g?b=qq&nk=" + id.uin + "&s=640", new File(avatars, id.uin + ".jpg"), Boolean.TRUE});
             for (int i = 0; i < outSummaries.length(); i++) {
                 JSONObject s = outSummaries.getJSONObject(i);
                 String gid = s.getString("id");
                 String ctype = s.optString("chatType", "group");
                 if ("c2c".equals(ctype)) {
                     String puin = s.optString("peerUin", "");
-                    if (!puin.isEmpty()) download("https://q1.qlogo.cn/g?b=qq&nk=" + puin + "&s=640", new File(avatars, puin + ".jpg"), true);
+                    if (!puin.isEmpty()) avJobs.add(new Object[]{"https://q1.qlogo.cn/g?b=qq&nk=" + puin + "&s=640", new File(avatars, puin + ".jpg"), Boolean.TRUE});
                 } else {
-                    download("https://p.qlogo.cn/gh/" + gid + "/" + gid + "/640", new File(avatars, "group_" + gid + ".jpg"), true);
+                    avJobs.add(new Object[]{"https://p.qlogo.cn/gh/" + gid + "/" + gid + "/640", new File(avatars, "group_" + gid + ".jpg"), Boolean.TRUE});
                 }
             }
+            final int avTotal = avJobs.size();
+            final AtomicInteger avDone = new AtomicInteger(0);
+            phase = "下载头像 (0 / " + avTotal + ")";
+            ExecutorService avPool = Executors.newFixedThreadPool(Math.min(8, Math.max(2, avTotal)));
+            List<Future<?>> futs = new ArrayList<>(avTotal);
+            for (final Object[] job : avJobs) {
+                futs.add(avPool.submit(() -> {
+                    download((String) job[0], (File) job[1], Boolean.TRUE.equals(job[2]));
+                    int d = avDone.incrementAndGet();
+                    if ((d & 7) == 0 || d == avTotal) phase = "下载头像 (" + d + " / " + avTotal + ")";
+                }));
+            }
+            for (Future<?> f : futs) { try { f.get(); } catch (Exception ignored) {} }
+            avPool.shutdownNow();
+            log("头像同步完成: " + avTotal + " 项 (" + (System.currentTimeMillis() - tAv0) + "ms)");
         } catch (Exception e) { log("头像下载失败(不影响): " + e.getMessage()); }
 
         settings.put("lastSyncAt", System.currentTimeMillis() / 1000);

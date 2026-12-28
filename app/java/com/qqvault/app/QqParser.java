@@ -1012,44 +1012,32 @@ final class QqParser {
                 return res;
             }
 
-            // Full/selective group_msg_table scan: index-first per selected group (<1s!), with resilient rowid-chunk fallback!
+            // Single-pass SQL-filtered resilient rowid-chunked scan (avoids 44s wasted unindexed WHERE + skips unselected blobs in native SQLite!)
             Map<String, JSONObject> groups = new LinkedHashMap<>();
             boolean has40062 = hasColumn(nt, "group_msg_table", "40062");
-            java.util.Set<String> fallbackGids = new java.util.LinkedHashSet<>();
-            boolean doFullGroupScan = (selectedGroups == null);
+            java.util.Set<String> wantGids = null;
+            String wantInSql = "";
             if (selectedGroups != null) {
-                java.util.List<String> selGroupIds = new ArrayList<>();
-                for (String s : selectedGroups) if (s != null && !s.startsWith("c2c_")) selGroupIds.add(s);
-                for (int giIdx = 0; giIdx < selGroupIds.size(); giIdx++) {
-                    String wantGid = selGroupIds.get(giIdx);
-                    SyncEngine.phase = "读取群聊 (" + (giIdx + 1) + "/" + selGroupIds.size() + ")";
-                    String idxSql = "select rowid,\"40001\",\"40003\",\"40011\",\"40012\",\"40013\",\"40020\",\"40021\",\"40030\",\"40033\",\"40050\",\"40090\",\"40093\","
-                            + "case when \"40800\" is not null and length(\"40800\") <= 1500000 then \"40800\" else NULL end,"
-                            + "case when \"40900\" is not null and length(\"40900\") <= 1500000 then \"40900\" else NULL end,"
-                            + "\"40850\"" + (has40062 ? ",case when length(\"40062\") <= 500000 then \"40062\" else NULL end" : "")
-                            + " from group_msg_table where \"40021\"=?";
-                    Cursor q = null;
-                    try {
-                        q = nt.rawQuery(idxSql, new String[]{wantGid});
-                        while (q.moveToNext()) {
-                            consumeGroupMsgRow(q, has40062, uin, groupNames, membersByGid, groups, res);
-                        }
-                    } catch (Exception e) {
-                        SyncEngine.log("群 " + wantGid + " 索引查询遇到异常，切入分段容错扫描: " + e.getMessage());
-                        groups.remove(wantGid);
-                        fallbackGids.add(wantGid);
-                    } finally { if (q != null) try { q.close(); } catch (Exception ignored) {} }
+                wantGids = new java.util.LinkedHashSet<>();
+                StringBuilder inb = new StringBuilder();
+                for (String s : selectedGroups) {
+                    if (s == null || s.isEmpty() || s.startsWith("c2c_")) continue;
+                    wantGids.add(s);
+                    if (inb.length() > 0) inb.append(',');
+                    inb.append('\'').append(s.replace("'", "''")).append('\'');
                 }
+                wantInSql = inb.toString();
             }
-            if (doFullGroupScan || !fallbackGids.isEmpty()) {
-                java.util.Set<String> scanTargets = doFullGroupScan ? null : fallbackGids;
+            if (wantGids == null || !wantGids.isEmpty()) {
+                String matchCond = (wantGids == null) ? "1=1" : ("(\"40021\" IN (" + wantInSql + ") OR \"40030\" IN (" + wantInSql + "))");
                 String gSql = "select rowid,\"40001\",\"40003\",\"40011\",\"40012\",\"40013\",\"40020\",\"40021\",\"40030\",\"40033\",\"40050\",\"40090\",\"40093\","
-                        + "case when \"40800\" is not null and length(\"40800\") <= 1500000 then \"40800\" else NULL end,"
-                        + "case when \"40900\" is not null and length(\"40900\") <= 1500000 then \"40900\" else NULL end,"
-                        + "\"40850\"" + (has40062 ? ",case when length(\"40062\") <= 500000 then \"40062\" else NULL end" : "")
-                        + " from group_msg_table where rowid > ? order by rowid limit 4000";
-                long lastRowId = 0, maxRowId = queryMaxRowId(nt, "group_msg_table"), badStep = 2000;
+                        + "case when " + matchCond + " and \"40800\" is not null and length(\"40800\") <= 1500000 then \"40800\" else NULL end,"
+                        + "case when " + matchCond + " and \"40900\" is not null and length(\"40900\") <= 1500000 then \"40900\" else NULL end,"
+                        + "\"40850\"" + (has40062 ? ",case when " + matchCond + " and length(\"40062\") <= 500000 then \"40062\" else NULL end" : "")
+                        + " from group_msg_table where rowid > ? order by rowid limit 8000";
+                long lastRowId = 0, maxRowId = queryMaxRowId(nt, "group_msg_table"), badStep = 4000;
                 int gRows = 0, gBad = 0;
+                long tGrp0 = System.currentTimeMillis();
                 while (lastRowId < maxRowId && gBad < 80) {
                     Cursor q = null; int batch = 0;
                     try {
@@ -1057,27 +1045,31 @@ final class QqParser {
                         while (q.moveToNext()) {
                             batch++; gRows++;
                             lastRowId = q.getLong(0);
-                            String gid = q.isNull(7) ? "" : q.getString(7);
-                            if (gid.isEmpty() && !q.isNull(8)) gid = q.getString(8);
-                            if (gid == null || gid.isEmpty()) continue;
-                            if (scanTargets != null && !scanTargets.contains(gid)) continue;
+                            if (wantGids != null) {
+                                String g1 = q.isNull(7) ? "" : q.getString(7);
+                                if (!wantGids.contains(g1)) {
+                                    String g2 = q.isNull(8) ? "" : q.getString(8);
+                                    if (!wantGids.contains(g2)) continue;
+                                }
+                            }
                             consumeGroupMsgRow(q, has40062, uin, groupNames, membersByGid, groups, res);
                         }
-                        badStep = 2000;
-                        if ((gRows % 60000) == 0 && gRows > 0) {
-                            SyncEngine.phase = "容错解析群聊消息 (" + (gRows / 10000) + " 万行)";
+                        badStep = 4000;
+                        if ((gRows % 160000) == 0 && gRows > 0) {
+                            SyncEngine.phase = "解析群聊消息 (" + (gRows / 10000) + " 万行)";
                         }
-                        if (batch < 4000) break;
+                        if (batch < 8000) break;
                     } catch (Exception e) {
                         gBad++;
                         if (gBad <= 3) SyncEngine.log("group_msg_table rowid>" + lastRowId + " 遇到损坏页并跳过: " + e.getMessage());
                         if (maxRowId == Long.MAX_VALUE) break;
                         lastRowId += badStep;
                         long cap = Math.max(100000L, (maxRowId - lastRowId) / 16L);
-                        badStep = Math.min(badStep * 2L, Math.max(2000L, cap));
+                        badStep = Math.min(badStep * 2L, Math.max(4000L, cap));
                     } finally { if (q != null) try { q.close(); } catch (Exception ignored) {} }
                 }
-                if (gBad > 0) SyncEngine.log("group_msg_table: 已读 " + gRows + " 行（跳过 " + gBad + " 处损坏区间）");
+                SyncEngine.log("group_msg_table 扫描完成 (" + (System.currentTimeMillis() - tGrp0) + "ms): 已读 " + gRows + " 行"
+                        + (gBad > 0 ? ("，跳过 " + gBad + " 处损坏区间") : ""));
             }
 
             // group summaries
